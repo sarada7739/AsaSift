@@ -4,9 +4,9 @@
 
 ## 利用ガイド
 
-[AsaSift 利用ガイドを開く](https://sarada7739.github.io/AsaSift/)
+[AsaSift 利用ガイドを開く](https://asasift.pages.dev/)
 
-利用ガイドでは架空の記事を使って朝刊の読み方を紹介しています。`guide/` の変更を `main` にプッシュすると、GitHub ActionsがガイドをGitHub Pagesに公開します。手元では [guide/index.html](guide/index.html) をブラウザで直接開くか、`npm run guide` を実行して `http://127.0.0.1:4173/` を開いてください。
+利用ガイドでは架空の記事を使って朝刊の読み方を紹介しています。`main` にプッシュすると、GitHubと連携したCloudflare Pagesが `guide/` の内容を自動公開します。手元では [guide/index.html](guide/index.html) をブラウザで直接開くか、`npm run guide` を実行して `http://127.0.0.1:4173/` を開いてください。
 
 開発を再開するときは `npm run resume` で端末の引き継ぎメモ、検証記録、変更の有無を確認できます。`npm run worklog -- "変更した箇所と確認した結果"` はローカルの `WORKLOG.md` に追記します。`npm run verify` はテスト・型チェック・Lint・dry-runビルドと、Chromeでの画面検証を順に実行します。Chromeの場所が標準と異なる場合は `CHROME_PATH` を指定してください。
 
