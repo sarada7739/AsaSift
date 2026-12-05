@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="海外のIT・AIニュースを日本語で読めるDiscordの朝刊「AsaSift」の利用ガイドです。配信見本と記事の読み方のほか、朝刊がいつ届くかを案内します。">
+  <title>AsaSift 利用ガイド</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body id="top">
+  <a class="skip" href="#main">本文へ移動</a>
+  <header class="mast container">
+    <a class="brand" href="#top" aria-label="AsaSift ページの先頭へ"><span class="mark" aria-hidden="true"></span>AsaSift</a>
+    <nav aria-label="ページ内目次"><a href="#sample">配信見本</a><a href="#setup">読み方</a><a href="#questions">よくある質問</a></nav>
+  </header>
+  <main id="main">
+    <div class="front-page">
+    <section class="container hero" aria-labelledby="name">
+      <div class="opening">
+        <h1 id="name" lang="en">AsaSift</h1>
+        <p class="lead">海外のIT・AIニュースを<br>日本語で読めるDiscordの朝刊です。</p>
+        <a class="primary" href="#setup">朝刊の読み方を見る</a>
+        <dl class="schedule">
+          <div><dt>収集開始</dt><dd><b>07:00</b> <small>日本時間</small></dd></div>
+          <div><dt>1日の配信記事数</dt><dd><b>10</b> <small>件まで</small></dd></div>
+        </dl>
+      </div>
+      <figure id="sample" class="sample">
+        <figcaption><span>配信見本</span><span>架空の記事</span></figcaption>
+        <div class="paper-stack"><article class="sheet" aria-label="朝刊の配信見本">
+          <header class="sheet-head"><span>AsaSift 朝刊</span><time datetime="2026-12-02">2026.12.02</time></header>
+          <div class="story-meta"><span>開発ツール</span><span>重要度 <strong>84</strong> / 100</span></div>
+          <img class="engraving" src="./art/exchange.webp" width="79" height="121" alt="">
+          <h2>開発ツールに<br>テストの並列実行を追加</h2>
+          <p class="orig">原題　<span lang="en">Example test runner</span></p>
+          <p class="fact">新しいテストランナーで独立したテストを同時に実行できるようになりました。</p>
+          <div class="impact"><h3>エンジニアへの影響</h3><span>AIの考察</span></div>
+          <p>テストの完了を待つ時間が短くなる可能性があります。</p>
+          <footer class="source">出典　デモ媒体</footer>
+        </article></div>
+      </figure>
+    </section>
+    </div>
+    <div class="desk-band">
+    <section id="setup" class="container chapter" aria-labelledby="setup-title">
+      <div class="chapter-head">
+        <h2 id="setup-title">朝刊の読み方</h2>
+        <p>AsaSiftを導入しているDiscordサーバーで、朝刊が届くチャンネルを開いてください。朝刊を読むのに個別の設定は不要です。</p>
+      </div>
+      <ol class="steps">
+        <li><details open>
+          <summary>見出しと重要度から記事を選ぶ</summary>
+          <div class="answer">
+            <p>朝刊には重要度の高い順に記事が並びます。AIは開発の仕事への影響やニュースの新しさをもとに、各記事の重要度を100点満点で評価します。</p>
+          </div>
+        </details></li>
+        <li><details>
+          <summary>記事の事実とAIの考察を読み分ける</summary>
+          <div class="answer">
+            <p>「概要」には元記事が伝えた事実をまとめています。「エンジニアへの影響」では、そのニュースで開発の仕事がどう変わりそうかをAIが考察しています。</p>
+          </div>
+        </details></li>
+        <li><details>
+          <summary>「出典」から元の記事や投稿を開く</summary>
+          <div class="answer">
+            <p>詳しく読みたいときは、各記事の末尾にある「出典」のリンクを開いてください。同じニュースを複数の媒体が報じた場合は、出典がいくつか並ぶことがあります。</p>
+          </div>
+        </details></li>
+      </ol>
+    </section>
+    </div>
+    <div class="faq-band">
+    <section id="questions" class="container questions" aria-labelledby="questions-title">
+      <h2 id="questions-title">よくある質問</h2>
+      <dl class="questions-list">
+        <div><dt>どんなニュースが読めますか？</dt><dd>生成AI、開発ツール、プログラミング言語、クラウドなど、ソフトウェア開発に関わる海外のニュースを取り上げます。</dd></div>
+        <div><dt>毎朝7時に届きますか？</dt><dd>朝7時（日本時間）は新着記事を集め始める時刻です。記事を選んで要約してから朝刊を届けます。配信する記事がない日は投稿しません。</dd></div>
+        <div><dt>「本文未取得」とはどういう意味ですか？</dt><dd>元記事の本文を確認できなかったときに表示します。その場合は見出しや概要から分かることだけを要約します。</dd></div>
+      </dl>
+    </section>
+    </div>
+  </main>
+  <footer class="colophon container"><span>AsaSift 利用ガイド</span><a href="#top">ページの先頭へ</a></footer>
+</body>
+</html>

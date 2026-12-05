@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "asasift-local",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
+  "triggers": { "crons": ["0 22 * * *"] },
+  "kv_namespaces": [{ "binding": "NEWS_KV", "id": "00000000000000000000000000000001" }],
+  "durable_objects": { "bindings": [{ "name": "COORDINATOR", "class_name": "NewsCoordinator" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["NewsCoordinator"] }],
+  "vars": { "LOCAL_DEMO": "true" }
+}

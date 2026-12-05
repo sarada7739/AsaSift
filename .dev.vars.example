@@ -1,0 +1,9 @@
+# 本番の値は wrangler secret put で登録する。ローカルのデモはキー不要。
+DISCORD_WEBHOOK_URL=
+OPENAI_API_KEY=
+# 個人向けのdaily.dev朝刊を使う場合に設定する。
+DAILY_DEV_TOKEN=
+# RedditからAI選別・要約・Discord配信の承認を得た用途で設定する。
+REDDIT_CLIENT_ID=
+REDDIT_CLIENT_SECRET=
+REDDIT_USER_AGENT=

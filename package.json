@@ -1,0 +1,44 @@
+{
+  "name": "asasift",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "dev": "wrangler dev --config wrangler.local.jsonc --ip 127.0.0.1 --test-scheduled",
+    "demo": "vitest run tests/pipeline.test.ts -t 朝刊",
+    "guide": "node scripts/guide.mjs",
+    "check:guide": "node scripts/check-guide.mjs",
+    "audit:guide": "node scripts/harness.mjs audit",
+    "resume": "node scripts/harness.mjs resume",
+    "worklog": "node scripts/harness.mjs worklog",
+    "verify": "node scripts/harness.mjs verify",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@cloudflare/puppeteer": "^2.0.1",
+    "cheerio": "^1.1.2",
+    "robots-parser": "^3.0.1",
+    "zod": "^4"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5",
+    "@eslint/js": "^9",
+    "@types/node": "^22",
+    "eslint": "^9",
+    "puppeteer-core": "^26.0.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8",
+    "vitest": "^4",
+    "wrangler": "^4"
+  }
+}

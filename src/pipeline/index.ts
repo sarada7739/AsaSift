@@ -1,0 +1,190 @@
+import type { Config } from '../config'
+import type { Analysis, Candidate, Ledger, PageData, Site, Story } from '../types'
+import type { Budget } from '../storage/budget'
+import type { Delivered } from '../storage/history'
+import { groupStories, keysFor } from '../deduplication'
+import { formatStory, splitMessage, trends } from '../discord'
+import { allowed, fresh, jstDay, log } from '../utils/core'
+import { AccessError } from '../crawler/http'
+import { summaryContext } from '../ai'
+
+export interface Services {
+  sites: Site[]
+  cfg: Config
+  ledger: Ledger
+  budget: Budget
+  history: Delivered
+  list(site: Site): Promise<Candidate[]>
+  page(site: Site, item: Candidate): Promise<PageData>
+  rank(items: Candidate[]): Promise<{ id: number; score: number }[] | undefined>
+  analyze(item: Candidate, data: PageData): Promise<Analysis | undefined>
+  research(story: Story): Promise<Story['research']>
+  trend(stories: Story[]): Promise<string | undefined>
+  send(message: string): Promise<string>
+  now(): number
+}
+type Ranked = { item: Candidate; score: number }
+export interface Job {
+  time: number
+  phase: 'list' | 'rank' | 'read' | 'prepare' | 'send' | 'mirror' | 'finish'
+  siteIds: string[]
+  ok: string[]
+  since: Record<string, number>
+  candidates: Candidate[]
+  ranked: Ranked[]
+  stories: Story[]
+  done: Story[]
+  chunks: string[]
+  part: number
+  delivery?: 'story' | 'trend'
+  receipt?: { keys: string[]; at: number }
+  failures: number
+}
+export async function newJob(s: Services, time: number): Promise<Job> {
+  const sites = s.sites.filter(i => i.enabled)
+  const cursors = await s.ledger.get<Record<string, number>>('cursors') ?? {}
+  return { time, phase: 'list', siteIds: sites.map(i => i.id), ok: [],
+    since: Object.fromEntries(sites.map(i => [i.id, cursors[i.id] ?? time - s.cfg.lookback * 3600000])),
+    candidates: [], ranked: [], stories: [], done: [], chunks: [], part: 0, failures: 0 }
+}
+export function select(ranked: Ranked[], cfg: Config) {
+  return ranked.filter(r => r.score === -1 || r.score >= cfg.min).sort((a,b) => b.score - a.score || (b.item.published ?? '').localeCompare(a.item.published ?? '')).slice(0, cfg.maxArticles)
+}
+// 再開時に個人用から公開用へ変更された場合も、保存済みの本文・生成済みの断片を持ち出さない。
+function applySourcePolicy(job: Job, sites: Site[]) {
+  const enabled = sites.filter(s => s.enabled && !s.policy)
+  const eligible = ({site,linkedUrl}: Candidate) => enabled.some(s => s.id === site) &&
+    (!linkedUrl || enabled.some(s => allowed(linkedUrl,s.hosts)))
+  const publishable = (story: Story) => story.sources.every(eligible)
+  job.candidates = job.candidates.filter(eligible)
+  job.ranked = job.ranked.filter(r => eligible(r.item))
+  if (job.phase === 'send' && (job.delivery === 'story' ? !publishable(job.stories[0]) : !job.done.every(publishable))) {
+    job.chunks = []
+    job.part = 0
+    job.phase = 'prepare'
+  }
+  job.stories = job.stories.filter(publishable)
+  job.done = job.done.filter(publishable)
+}
+// 各段階の出力・送信位置は同じストレージ書き込みで確定する。
+export async function step(s: Services, job: Job) {
+  applySourcePolicy(job, s.sites)
+  const { cfg, ledger, budget, history } = s
+  const extra: Record<string, unknown> = {}
+  const siteFor = (id: string) => s.sites.find(site => site.id === id)
+  switch (job.phase) {
+    case 'list': {
+      const id = job.siteIds.shift()
+      if (!id) { job.phase = 'rank'; break }
+      const site = siteFor(id)
+      if (!site || !site.enabled) break
+      if (site.policy) {
+        log(cfg.logLevel, 'listing_skipped', { site: id, reason: site.policy }, 'info')
+        break
+      }
+      let items: Candidate[]
+      try { items = await s.list(site) } catch (error) {
+        log(cfg.logLevel, 'listing_skipped', { site: id, reason: error instanceof AccessError ? error.message : '一覧抽出または通信の失敗' })
+        break
+      }
+      for (const item of items) {
+        if (item.published && !fresh(item.published, item.dayOnly, job.since[id], job.time)) continue
+        if (await history.known(await keysFor(item, { body: '' }))) continue
+        if (site.provider === 'headline-rss') job.ranked.push({ item, score: -1 })
+        else job.candidates.push(item)
+      }
+      job.ok.push(id)
+      break
+    }
+    case 'rank': {
+      const batch = job.candidates.splice(0, 8)
+      if (!batch.length) {
+        job.ranked = select(job.ranked, cfg)
+        job.phase = 'read'
+        break
+      }
+      const ranks = await s.rank(batch)
+      for (const [id,item] of batch.entries()) job.ranked.push({ item, score: ranks?.find(r => r.id === id)?.score ?? -1 })
+      break
+    }
+    case 'read': {
+      // 2件ずつ処理して同じブラウザを再利用し、呼び出し当たりの通信量を抑える。
+      for (const { item, score } of job.ranked.splice(0, 2)) {
+        const site = siteFor(item.site)
+        if (!site || !site.enabled || site.policy) continue
+        let page: PageData = { body: '' }
+        const aiState = await budget.read()
+        const stopped = cfg.summaryModel ? aiState.summaryStopped : aiState.aiStopped
+        if (!item.metadataOnly && (!stopped || !item.published) && await budget.reserve('articles', 1, cfg.maxArticles)) {
+          try { page = await s.page(site, item) } catch { log(cfg.logLevel, 'article_metadata_only', { site: site.id }) }
+        }
+        if (page.published) { item.published = page.published; item.dayOnly = page.published.length === 10 }
+        if (!fresh(item.published, item.dayOnly, job.since[site.id], job.time)) continue
+        if (stopped && site.provider !== 'headline-rss') {
+          log(cfg.logLevel, cfg.summaryModel ? 'openai_skipped' : 'workers_ai_skipped', { ...await summaryContext(item), attempt: 0, reason: 'ai_stopped' })
+        }
+        const analysis = stopped || site.provider === 'headline-rss' ? undefined : await s.analyze(item, page)
+        if (analysis && analysis.score < cfg.min) continue
+        const keys = await keysFor(item, page, analysis?.event)
+        if (await history.known(keys)) continue
+        job.stories.push({ source: item, sources: [item], analysis, score: analysis?.score ?? score, full: !!page.body, keys })
+      }
+      if (!job.ranked.length) { job.stories = groupStories(job.stories); job.phase = 'prepare' }
+      break
+    }
+    case 'prepare': {
+      if ((await budget.read()).posts >= cfg.maxPosts) job.stories = []
+      const story = job.stories[0]
+      job.part = 0
+      if (story) {
+        story.research = await s.research(story)
+        const header = !job.done.length ? '☀️ 本日の海外IT・AIニュース\n📅 ' + jstDay(job.time).replaceAll('-', '/') +
+          '\n対象 ' + s.sites.filter(x => x.enabled).length + '媒体 ｜ 一覧取得成功 ' + job.ok.length + '媒体\n\n' : ''
+        job.chunks = splitMessage(header + formatStory(story, s.sites))
+        job.delivery = 'story'
+        job.phase = 'send'
+      } else if (job.done.length) {
+        job.chunks = splitMessage(trends(job.done, await s.trend(job.done)))
+        job.delivery = 'trend'
+        job.phase = 'send'
+      } else job.phase = 'finish'
+      break
+    }
+    case 'send': {
+      // Discordが明示的なメッセージIDを返した断片だけ進める。
+      const messageId = await s.send(job.chunks[job.part])
+      log(cfg.logLevel, 'discord_acknowledged', { messageId, jobTime: job.time, kind: job.delivery ?? 'story', part: job.part + 1 }, 'info')
+      job.part++
+      if (job.part === job.chunks.length) {
+        job.chunks = []
+        if (job.delivery === 'trend') { job.phase = 'finish'; break }
+        const story = job.stories.shift()!
+        job.done.push(story)
+        extra.recent = await history.recentWith(story.keys)
+        const b = await budget.read()
+        extra.budget = { ...b, posts: b.posts + 1 }
+        job.receipt = { keys: [...story.keys], at: s.now() }
+        job.phase = 'mirror'
+      }
+      break
+    }
+    case 'mirror': {
+      const receipt = job.receipt!
+      const keys = receipt.keys.splice(0, 8)
+      await history.mirror(keys, receipt.at)
+      if (!receipt.keys.length) { delete job.receipt; job.phase = 'prepare' }
+      break
+    }
+    case 'finish': {
+      const cursors = await ledger.get<Record<string, number>>('cursors') ?? {}
+      for (const [id, start] of Object.entries(job.since)) cursors[id] ??= start
+      for (const site of job.ok) cursors[site] = Math.max(cursors[site] ?? 0, job.time)
+      await ledger.put({ cursors, lastFinished: job.time, job: null })
+      log(cfg.logLevel, 'digest_finished', { sites: job.ok.length, posted: job.done.length }, 'info')
+      return true
+    }
+  }
+  job.failures = 0
+  await ledger.put({ job, ...extra })
+  return false
+}

@@ -1,0 +1,21 @@
+node_modules/
+.wrangler/
+dist/
+coverage/
+guide/.hallmark/
+.hallmark/salt
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example
+*.log
+
+# 運用環境の設定、端末ごとの作業記録、制作時の素材
+/wrangler.jsonc
+/HANDOFF.md
+/WORKLOG.md
+/AGENTS.md
+/.project-harness/
+/.hallmark/
+/.yomiyasu/
+/assets/

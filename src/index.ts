@@ -1,0 +1,99 @@
+import { config } from './config'
+import { sites } from './config/sites'
+import { Analyst } from './ai'
+import { RenderSession } from './crawler/browser'
+import { Crawler } from './crawler'
+import { unavailable } from './crawler/community'
+import { postDiscord } from './discord'
+import { research } from './research'
+import { Budget } from './storage/budget'
+import { Delivered } from './storage/history'
+import { newJob, step, type Job, type Services } from './pipeline'
+import { localServices } from './pipeline/local'
+import type { Bindings, Ledger } from './types'
+import { log } from './utils/core'
+
+type Env = Bindings & { LOCAL_DEMO?: string }
+class SqlLedger implements Ledger {
+  constructor(private storage: DurableObjectStorage) {
+    storage.sql.exec('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+  }
+  async get<T>(key: string): Promise<T | undefined> {
+    const row = this.storage.sql.exec<{ value: string }>('SELECT value FROM state WHERE key = ?', key).toArray()[0]
+    return row ? JSON.parse(row.value) : undefined
+  }
+  async put(entries: Record<string, unknown>) {
+    this.storage.transactionSync(() => {
+      for (const [key, value] of Object.entries(entries)) {
+        this.storage.sql.exec('INSERT INTO state (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, JSON.stringify(value))
+      }
+    })
+  }
+}
+export class NewsCoordinator {
+  private ledger: SqlLedger
+  private running?: Promise<void>
+  constructor(private ctx: DurableObjectState, private env: Env) { this.ledger = new SqlLedger(ctx.storage) }
+
+  async fetch(request: Request) {
+    const time = Number(new URL(request.url).searchParams.get('time'))
+    if (request.method !== 'POST' || !Number.isSafeInteger(time) || time <= 0) return new Response(null, { status: 400 })
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const latest = await this.ledger.get<number>('latest') || 0
+      if (time > latest) await this.ledger.put({ latest: time })
+      if (!await this.ctx.storage.getAlarm()) await this.ctx.storage.setAlarm(Date.now() + 50)
+    })
+    return new Response(null, { status: 202 })
+  }
+  alarm() {
+    if (!this.running) this.running = this.advance().finally(() => { this.running = undefined })
+    return this.running
+  }
+  private async advance() {
+    const storage = this.ctx.storage, ledger = this.ledger, env = this.env
+    const cfg = config(env), budget = new Budget(ledger), history = new Delivered(ledger, env.NEWS_KV, cfg.ttl)
+    const renderer = new RenderSession(env.BROWSER, cfg, budget, ledger)
+    const crawler = new Crawler(ledger, renderer, fetch, env), analyst = new Analyst(env.AI, cfg, budget, env.OPENAI_API_KEY)
+    let job = await ledger.get<Job>('job')
+    const time = await ledger.get<number>('latest') ?? 0
+    if (!job && time <= (await ledger.get<number>('lastFinished') ?? 0)) return
+    const configured = sites.map(site => ({ ...site, policy: unavailable(site, env) }))
+    let s: Services = { sites: configured, cfg, budget, history, ledger, now: Date.now,
+      list: site => crawler.list(site), page: (site, c) => crawler.page(site, c),
+      rank: cs => analyst.rank(cs), analyze: (c,p) => analyst.summarize(c,p),
+      research: story => research(story, cfg, env.OPENAI_API_KEY, budget),
+      trend: stories => analyst.trend(stories),
+      send: text => postDiscord(env.DISCORD_WEBHOOK_URL, text),
+    }
+    if (env.LOCAL_DEMO === 'true') s = localServices(s, job?.time ?? time)
+    if (!job) { job = await newJob(s, time); await ledger.put({ job }) }
+    // 実行環境が中断しても、最後に確定した段階から復帰する。
+    await storage.setAlarm(Date.now() + 240000)
+    try {
+      await step(s, job)
+      // 完了直後に到着したCronも取りこぼさないよう、次のアラーム側で待機状態を判定する。
+      await storage.setAlarm(Date.now() + 1100)
+    } catch (error) {
+      const saved = await ledger.get<Job>('job')
+      if (!saved) throw error
+      saved.failures++
+      await ledger.put({ job: saved })
+      const status = error instanceof Error && /^Discord HTTP \d{3}$/.test(error.message) ? error.message : '外部応答または保存を確認できません'
+      log(cfg.logLevel, 'step_failed', { phase: saved.phase, attempt: saved.failures, reason: status }, 'error')
+      if (saved.failures < 3) await storage.setAlarm(Date.now() + saved.failures * 60000)
+      else await storage.deleteAlarm()
+    } finally { await renderer.close() }
+  }
+}
+export default {
+  async scheduled(controller: ScheduledController, env: Env) {
+    if (env.LOCAL_DEMO !== 'true' && !env.DISCORD_WEBHOOK_URL?.trim()) {
+      log(config(env).logLevel, 'discord_secret_missing', {}, 'error')
+      return
+    }
+    const id = env.COORDINATOR.idFromName('daily-news')
+    const response = await env.COORDINATOR.get(id).fetch('https://internal.invalid/start?time=' + controller.scheduledTime, { method: 'POST' })
+    if (!response.ok) throw new Error('定期実行を登録できません')
+  },
+  fetch() { return new Response(null, { status: 404 }) },
+} satisfies ExportedHandler<Env>
