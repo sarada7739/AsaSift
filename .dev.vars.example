@@ -2,8 +2,9 @@
 DISCORD_WEBHOOK_URL=
 # 他サーバーへの配信を有効にするDiscordアプリの設定。
 DISCORD_APPLICATION_ID=
-DISCORD_PUBLIC_KEY=
-DISCORD_BOT_TOKEN=
+DISCORD_CLIENT_SECRET=
+# 購読先のトークンを暗号化する、32バイトのランダム値（Base64）。
+WEBHOOK_ENCRYPTION_KEY=
 OPENAI_API_KEY=
 # 個人向けのdaily.dev朝刊を使う場合に設定する。
 DAILY_DEV_TOKEN=

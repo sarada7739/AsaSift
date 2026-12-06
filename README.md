@@ -50,21 +50,19 @@ flowchart TD
 
 掲載予定と、分割した投稿ごとの本文ハッシュ・Discord受領IDが、8時の監視で使う照合記録になります。
 
-### 自分のDiscordサーバーで朝刊を受け取る
+### 自分のDiscordチャンネルで朝刊を受け取る
 
-「サーバー管理」権限を持つ人が、運営者から案内された招待リンクでAsaSiftを自分のサーバーに追加します。受信したいテキストチャンネルを開いて `/asasift 登録` を実行してください。非公開チャンネルでは、AsaSiftのロールに「チャンネルを見る」「メッセージを送信」を許可します。読者側のAPIキーやWebhookは不要です。
+[朝刊の登録ページ](https://asasift.sarada7739.workers.dev/subscribe)を開き、自分のサーバーのテキストチャンネルを登録します。次の朝7時（日本時間）に収集を始める号から、その号の全記事とトレンドが届きます。掲載記事がない日は投稿を休みます。配信停止は、配信先チャンネルの「連携サービス」で朝刊用のWebhookを削除してください。
 
-受信先はサーバーごとに1チャンネルです。次の朝7時（日本時間）に収集を始める号から、掲載した全記事と最後のトレンドを順番に届けます。0件の日は投稿を休みます。`/asasift 確認` で現在の配信先を確認できます。変更するときは新しいチャンネルで再登録し、停止するときは `/asasift 解除` を実行してください。
+#### 運営者が購読受付を有効にするとき
 
-#### 運営者が購読受付を初めて有効にするとき
+1. 朝刊Workerに設定例の `SUBSCRIPTIONS` bindingと `v2` migrationを用意し、公開HTTPSルートと `COMMUNITY_AUDIENCE="public"` を設定します。公開用の朝刊では個人利用限定のDEVとdaily.devを除きます。
+2. 暗号学的乱数で生成した32バイトの鍵をBase64にし、Worker Secret `WEBHOOK_ENCRYPTION_KEY` に保存します。登録先のWebhookトークンはこの鍵でAES-GCM暗号化します。登録がある間は同じ鍵を維持してください。
+3. Discordのチャンネル選択を使うには、Developer PortalでAsaSiftアプリのOAuth2 Redirectsに `https://朝刊Workerのホスト名/subscribe/callback` を登録します。Application IDを `DISCORD_APPLICATION_ID`、OAuth2 Client Secretを `DISCORD_CLIENT_SECRET` としてWorkerに設定します。要求スコープは `webhook.incoming` のみです。Botの追加やコマンド登録は不要です。[Discord公式のWebhook認可フロー](https://docs.discord.com/developers/topics/oauth2#webhooks)
+4. 作成済みWebhookのURLで登録する方法も提供する場合は、`WEBHOOK_URL_REGISTRATION="true"` と設定します。受付はURLをDiscordへ読み取り照会し、チャンネルとWebhookの種類を確認します。URLはPOSTの本文で受け取ります。設定例の `REGISTRATION_LIMIT` は入力受付の頻度を制限します。
+5. 本番デプロイ後、`https://朝刊Workerのホスト名/subscribe` を共有します。同じチャンネルを再登録した場合は配信先を更新します。別チャンネルの登録は独立しています。
 
-1. Discord Developer PortalでアプリとBotを作り、ほかのサーバーへのインストールを許可します。「Installation」で「Guild Install」を有効にし、スコープは `bot` と `applications.commands`、Botの権限は「チャンネルを見る」と「メッセージを送信」にします。
-2. 朝刊Workerの `wrangler.jsonc` に設定例と同じ `SUBSCRIPTIONS` bindingと `v2` migrationを用意します。`COMMUNITY_AUDIENCE` を `"public"` にし、Discordから到達できるHTTPSルートを設定します（例として `workers_dev` を `true` にできます）。共有用の号は初めから個人利用限定のDEVとdaily.devを除いて作成します。既存の配信先と各購読先で、同じ号を共有します。
-3. Developer Portalの「General Information」にあるApplication IDとPublic KeyをWorkerの `DISCORD_APPLICATION_ID`、`DISCORD_PUBLIC_KEY` に設定します。「Bot」のトークンは `npx wrangler secret put DISCORD_BOT_TOKEN` の入力欄で登録します。既存の朝刊Webhookも引き続き使用します。
-4. 朝刊Workerをデプロイし、Developer Portalの「Interactions Endpoint URL」に `https://朝刊Workerのホスト名/discord/interactions` を登録します。Discordが署名付きの接続確認を送ります。
-5. 手元の環境変数かGit管理外の `.dev.vars.production` にApplication IDとBotトークンを設定し、`npm run discord:commands` を一度実行します。表示された招待リンクを利用者に案内してください。[Discordのコマンド登録](https://docs.discord.com/developers/interactions/application-commands)・[署名付きリクエスト](https://docs.discord.com/developers/interactions/receiving-and-responding)
-
-朝刊Workerは元のチャンネルに投稿した本文と順番を保存し、別のDurable Objectがサーバーごとに配信します。分割された投稿もすべて対象です。AI要約の回数は購読数に依存しません。429はDiscordの指定時間を待ち、一時障害は受領済みの続きから最大7日間再試行します。Botの削除・権限喪失などで403・404になった配信先は登録を停止します。権限を戻した後、再登録してください。8時の監視は元の朝刊チャンネルの投稿を照合します。
+朝刊Workerは既存の朝刊チャンネルに投稿した本文を一度保存し、購読先のWebhookに記事順で配信します。受領済み断片の続きから最大7日間再試行します。Discordが投稿を受理した直後に応答が失われると、その断片が重複する場合があります。無効になったWebhookの登録は取り除きます。8時の監視は既存の朝刊チャンネルの投稿を照合します。
 
 ## 初期設定の取得範囲
 
@@ -229,7 +227,7 @@ GitHub Actionsの外部監視が異常を見つけると、修正用ジョブが
 npx wrangler deploy --secrets-file .dev.vars.production
 ```
 
-同梱のmigrationがSQLite-backed Durable Objectを作成します。`AI`、`BROWSER`、`NEWS_KV`、`COORDINATOR`、`SUBSCRIPTIONS` がBindingsです。初期設定では朝刊WorkerのHTTP経路は非公開です。購読受付を有効にするとDiscordの署名付きリクエストを `POST /discord/interactions` で受け付けます。Cronの変更がCloudflareに伝播するまで最大15分程度かかる場合があります。ダッシュボードのTriggersで `0 22 * * *`、Logsで次の実行結果を確認します。[Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)・[Cloudflare Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+同梱のmigrationがSQLite-backed Durable Objectを作成します。`AI`、`BROWSER`、`NEWS_KV`、`COORDINATOR`、`SUBSCRIPTIONS` がBindingsです。初期設定では朝刊WorkerのHTTP経路は非公開です。購読受付を有効にすると`/subscribe` から選択したWebhook登録方式を受け付けます。Cronの変更がCloudflareに伝播するまで最大15分程度かかる場合があります。ダッシュボードのTriggersで `0 22 * * *`、Logsで次の実行結果を確認します。[Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)・[Cloudflare Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
 
 Webhookの更新には `npx wrangler secret put DISCORD_WEBHOOK_URL` を使えます。URLをコマンド引数・ソース・GitHubへ書かず、入力プロンプトに渡します。リポジトリをGitHubへ登録するときは、`.dev.vars*` が除外されていることを確認し、`package-lock.json` と検証ワークフローを含めます。CIに配信用のSecretは不要です。
 

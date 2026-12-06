@@ -19,6 +19,7 @@
     { "tag": "v2", "new_sqlite_classes": ["DiscordSubscriptions"] }
   ],
   "observability": { "enabled": true },
+  "ratelimits": [{ "name": "REGISTRATION_LIMIT", "namespace_id": "18273", "simple": { "limit": 8, "period": 60 } }],
   "vars": {
     "WORKERS_AI_MODEL": "@cf/openai/gpt-oss-120b",
     "OPENAI_SUMMARY_MODEL": "gpt-6.2-sol",

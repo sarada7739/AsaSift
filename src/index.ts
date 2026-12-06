@@ -5,7 +5,7 @@ import { RenderSession } from './crawler/browser'
 import { Crawler } from './crawler'
 import { unavailable } from './crawler/community'
 import { postDiscordMessage, readDiscord } from './discord'
-import { handleInteraction, subscriptions, subscriptionsEnabled } from './discord/interactions'
+import { handleRegistration, subscriptions, subscriptionsEnabled } from './discord/registration'
 export { DiscordSubscriptions } from './discord/subscriptions'
 import { research } from './research'
 import { Budget } from './storage/budget'
@@ -137,6 +137,6 @@ export default {
   },
   fetch(request: Request, env: Env) {
     if (env.LOCAL_DEMO === 'true') return new Response(null, { status: 404 })
-    return handleInteraction(request, env)
+    return handleRegistration(request, env)
   },
 } satisfies ExportedHandler<Env>

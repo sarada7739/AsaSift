@@ -70,8 +70,10 @@ export type Bindings = {
   COORDINATOR: DurableObjectNamespace
   SUBSCRIPTIONS?: DurableObjectNamespace
   DISCORD_APPLICATION_ID?: string
-  DISCORD_PUBLIC_KEY?: string
-  DISCORD_BOT_TOKEN?: string
+  DISCORD_CLIENT_SECRET?: string
+  WEBHOOK_ENCRYPTION_KEY?: string
+  WEBHOOK_URL_REGISTRATION?: string
+  REGISTRATION_LIMIT?: RateLimit
   DISCORD_WEBHOOK_URL?: string
   OPENAI_API_KEY?: string
   COMMUNITY_AUDIENCE?: string

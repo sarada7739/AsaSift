@@ -83,12 +83,15 @@ export function webhookUrl(secret: string | undefined) {
   if (url.origin !== 'https://discord.com' || url.username || url.password || !/^\/api\/(?:v\d+\/)?webhooks\/\d+\/[\w-]+$/.test(url.pathname)) throw new Error('Webhookの形式が不正です')
   return url
 }
-export async function postDiscordMessage(secret: string | undefined, content: string, http: Transport = fetch) {
+export function executeWebhook(secret: string | undefined, content: string, http: Transport = fetch, username?: string) {
   const url = webhookUrl(secret)
   url.search = '?wait=true'
-  const response = await http(url.href, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
+  return http(url.href, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content, allowed_mentions: { parse: [] }, flags: 4 }) })
+    body: JSON.stringify({ content, username, allowed_mentions: { parse: [] }, flags: 4 }) })
+}
+export async function postDiscordMessage(secret: string | undefined, content: string, http: Transport = fetch) {
+  const response = await executeWebhook(secret, content, http)
   if (!response.ok) { await response.body?.cancel(); throw new Error('Discord HTTP ' + response.status) }
   const ack = JSON.parse(await limitedText(response, 50000))
   if (typeof ack.id !== 'string' || !/^\d+$/.test(ack.id)) throw new Error('Discord受領確認なし')

@@ -1,6 +1,6 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
-import { handleInteraction, type SubscriptionCommand } from '../src/discord/interactions'
+import { handleRegistration, hookEndpoint } from '../src/discord/registration'
 import { DiscordSubscriptions } from '../src/discord/subscriptions'
 import { newJob, type SharedEdition } from '../src/pipeline'
 import type { Bindings } from '../src/types'
@@ -28,46 +28,62 @@ function registry() {
     method: 'POST', body: JSON.stringify(data),
   }))
   const stub = { fetch: (url: string, init: RequestInit) => target.fetch(new Request(url, init)) }
-  const env = { COMMUNITY_AUDIENCE: 'public', DISCORD_APPLICATION_ID: '123', DISCORD_PUBLIC_KEY: 'test',
-    DISCORD_BOT_TOKEN: 'test', SUBSCRIPTIONS: { idFromName: () => 'id', get: () => stub } } as unknown as Bindings
+  const env = { COMMUNITY_AUDIENCE: 'public', DISCORD_APPLICATION_ID: '123', DISCORD_CLIENT_SECRET: 'local-client',
+    WEBHOOK_ENCRYPTION_KEY: 'A'.repeat(43) + '=', WEBHOOK_URL_REGISTRATION: 'true', SUBSCRIPTIONS: { idFromName: () => 'id', get: () => stub } } as unknown as Bindings
   let target = new DiscordSubscriptions(state, env)
-  let serial = 10
   return {
     env, db, request, restart: () => { target = new DiscordSubscriptions(state, env) }, alarm: () => target.alarm(),
-    change: (guild: string, channel: string, action: SubscriptionCommand['action'] = '登録', id = ++serial) =>
-      request('command', { guild, channel, action, interaction: String(id) }).then(r => r.text()),
+    change: (guild: string, channel: string, id = channel) => request('register', { guild_id: guild, channel_id: channel, id, token: 'test-only-token-01234567' }),
     publish: (issue: SharedEdition) => request('edition', issue),
   }
 }
 
-it('署名付きの接続確認と管理者の登録を受け付け、署名・権限・チャンネル種別を検査する', async () => {
-  const r = registry()
-  const keys = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair
-  r.env.DISCORD_PUBLIC_KEY = Buffer.from(await crypto.subtle.exportKey('raw', keys.publicKey)).toString('hex')
-  const send = async (data: object, age = 0, tamper = false, env = r.env) => {
-    const stamp = String(Math.floor(Date.now() / 1000) - age)
-    const body = JSON.stringify({ application_id: '123', ...data })
-    const sig = await crypto.subtle.sign('Ed25519', keys.privateKey, new TextEncoder().encode(stamp + body))
-    return handleInteraction(new Request('https://example.invalid/discord/interactions', {
-      method: 'POST', body: tamper ? body + ' ' : body, headers: {
-        'X-Signature-Timestamp': stamp, 'X-Signature-Ed25519': Buffer.from(sig).toString('hex'),
-      },
-    }), env)
-  }
-  const input = { type: 2, id: '101', guild_id: '1', channel_id: '11', channel: { type: 0 },
-    data: { name: 'asasift', options: [{ name: '登録', type: 1 }] }, member: { permissions: '32' }, app_permissions: '3072' }
-  expect(await (await send({ type: 1 })).json()).toEqual({ type: 1 })
-  expect((await send(input, 0, true)).status).toBe(401)
-  expect((await send(input, 360)).status).toBe(401)
-  expect((await send({ ...input, application_id: '999' })).status).toBe(401)
-  expect((await send(input, 0, false, { ...r.env, COMMUNITY_AUDIENCE: 'personal' })).status).toBe(404)
-  for (const invalid of [{ member: { permissions: '0' } }, { channel: { type: 11 } },
-    { app_permissions: '1024' }, { guild_id: undefined }]) {
-    expect(await (await send({ ...input, ...invalid })).json()).toMatchObject({ type: 4, data: { flags: 64 } })
-    expect(await r.change('1', '11', '確認')).toContain('未登録')
-  }
-  expect(await (await send(input)).json()).toMatchObject({ type: 4, data: { content: expect.stringContaining('<#11>'), flags: 64 } })
-  expect(await r.change('1', '11', '確認')).toContain('<#11>')
+it('Discordで選んだチャンネルだけを保存し、state不一致・キャンセル・別アプリの応答を拒む', async () => {
+  const r = registry(), origin = 'https://example.invalid'
+  const visit = (path: string, init?: RequestInit) => handleRegistration(new Request(origin + path, init), r.env)
+  const start = await visit('/subscribe/discord')
+  const auth = new URL(start.headers.get('Location')!)
+  expect(auth.origin + auth.pathname).toBe('https://discord.com/oauth2/authorize')
+  expect(auth.searchParams.get('scope')).toBe('webhook.incoming')
+  expect(auth.searchParams.get('redirect_uri')).toBe(origin + '/subscribe/callback')
+  const cookie = start.headers.get('Set-Cookie')!.split(';')[0], state = auth.searchParams.get('state')
+  const back = (query: string) => visit('/subscribe/callback?' + query, { headers: { Cookie: cookie } })
+  const hook = { type: 1, application_id: '123', guild_id: '1', channel_id: '11', id: '21', token: 'test-only-token-01234567' }
+  const http = vi.fn().mockResolvedValueOnce(Response.json({ webhook: { ...hook, application_id: '999' } }))
+    .mockResolvedValueOnce(Response.json({ webhook: hook }))
+  vi.stubGlobal('fetch', http)
+  expect((await back('state=wrong&code=xyz')).status).toBe(400)
+  expect(await (await back('state=' + state + '&error=access_denied')).text()).toContain('キャンセル')
+  expect(http).not.toHaveBeenCalled()
+  expect((await back('state=' + state + '&code=wrongapp')).status).toBe(400)
+  expect((await back('state=' + state + '&code=valid')).headers.get('Location')).toBe('/subscribe/complete')
+  expect(http.mock.calls[1][0]).toBe('https://discord.com/api/v10/oauth2/token')
+  const row = r.db.prepare('SELECT * FROM webhook_subscription').get()!
+  expect(row.channel).toBe('11')
+  expect(JSON.stringify(row)).not.toContain(hook.token)
+  expect(await hookEndpoint(r.env.WEBHOOK_ENCRYPTION_KEY!, '11', '21', row.sealed as string)).toMatch(/webhooks\/21\//)
+  await expect(hookEndpoint(r.env.WEBHOOK_ENCRYPTION_KEY!, '12', '21', row.sealed as string)).rejects.toThrow()
+  r.db.close()
+})
+
+it('入力方式は同一サイトのPOSTだけでDiscordの実在するIncoming Webhookを照合する', async () => {
+  const r = registry(), origin = 'https://example.invalid', secret = 'test-only-token-01234567'
+  const send = (url: string, site = origin) => handleRegistration(new Request(origin + '/subscribe/webhook', {
+    method: 'POST', body: new URLSearchParams({ webhook: url }), headers: { Origin: site },
+  }), r.env)
+  const http = vi.fn()
+  vi.stubGlobal('fetch', http)
+  const url = 'https://discord.com/api/webhooks/12/' + secret
+  for (const res of [await send(url, 'https://other.invalid'), await send('https://other.invalid/api/webhooks/12/' + secret), await send(url + '?thread_id=1')]) expect(res.status).toBe(400)
+  expect(http).not.toHaveBeenCalled()
+  const data = { id: '12', channel_id: '11', guild_id: '1', type: 1 }
+  http.mockResolvedValueOnce(Response.json({ ...data, id: '999' })).mockResolvedValueOnce(Response.json(data))
+  expect((await send(url)).status).toBe(400)
+  expect((await send(url)).status).toBe(303)
+  expect(http.mock.calls[1][1].method).toBeUndefined()
+  expect(r.db.prepare('SELECT channel FROM webhook_subscription').get()?.channel).toBe('11')
+  r.env.WEBHOOK_URL_REGISTRATION = 'false'
+  expect((await send(url)).status).toBe(404)
   r.db.close()
 })
 
@@ -75,14 +91,16 @@ it('既存Webhookと同じ全記事・分割断片・トレンドを各サーバ
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now - 1000)
   const r = registry(), f = fixture()
   await r.change('1', '11'); await r.change('2', '22'); await r.change('3', '33')
-  const sent = new Map<string, string[]>(), nonces = new Set<string>()
+  const sent = new Map<string, string[]>()
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-    const channel = url.split('/').at(-2)!, payload = JSON.parse(String(init.body))
-    expect(init.headers).toMatchObject({ Authorization: 'Bot test' })
-    expect(payload).toMatchObject({ enforce_nonce: true, allowed_mentions: { parse: [] } })
-    expect(nonces.has(payload.nonce)).toBe(false); nonces.add(payload.nonce)
+    const channel = url.split('/').at(-2)!
+    if (init.method !== 'POST') return Response.json({ id: channel, channel_id: channel })
+    const payload = JSON.parse(String(init.body))
+    expect(url.endsWith('?wait=true')).toBe(true)
+    expect(payload.allowed_mentions).toEqual({ parse: [] })
+    expect(payload.username).toBe('AsaSift')
     sent.set(channel, [...sent.get(channel) ?? [], payload.content])
-    return Response.json({ id: String(nonces.size), channel_id: channel })
+    return Response.json({ id: '100', channel_id: channel })
   }))
   let shared: SharedEdition | undefined
   vi.setSystemTime(now)
@@ -113,13 +131,14 @@ it('一時障害は同じ投稿から再試行し、別の購読先の配信を�
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now - 1)
   const r = registry()
   await r.change('1', '11'); await r.change('2', '22'); await r.change('3', '33')
-  const seen: string[] = [], nonces: string[] = []
+  const seen: string[] = []
   const http = vi.fn(async (url: string, init: RequestInit) => {
-    const channel = url.split('/').at(-2)!, message = JSON.parse(String(init.body))
+    const channel = url.split('/').at(-2)!
+    if (init.method !== 'POST') return Response.json({ id: channel, channel_id: channel })
+    const message = JSON.parse(String(init.body))
     seen.push(channel + '/' + message.content)
     if (channel === '11' && message.content === '記事2') {
-      nonces.push(message.nonce)
-      if (nonces.length === 1) return Response.json({ retry_after: 2.5 }, { status: 429 })
+      if (seen.filter(s => s === '11/記事2').length === 1) return Response.json({ retry_after: 2.5 }, { status: 429 })
     }
     if (channel === '33') return new Response(null, { status: 403 })
     return Response.json({ id: '123', channel_id: channel })
@@ -129,29 +148,24 @@ it('一時障害は同じ投稿から再試行し、別の購読先の配信を�
   await r.alarm(); vi.setSystemTime(now + 200); await r.alarm()
   vi.setSystemTime(now + 500); await r.alarm()
   expect(seen.filter(s => s.startsWith('22'))).toEqual(['22/記事1', '22/記事2', '22/トレンド'])
-  expect(await r.change('3', '33', '確認')).toContain('未登録')
-  expect(nonces).toHaveLength(1); r.restart()
+  expect(r.db.prepare('SELECT * FROM webhook_subscription WHERE channel = ?').get('33')).toBeUndefined()
+  r.restart()
   vi.setSystemTime(now + 2800); await r.alarm(); vi.setSystemTime(now + 3000); await r.alarm()
-  expect(nonces).toEqual([nonces[0], nonces[0]])
   expect(seen.filter(s => s.startsWith('11'))).toEqual(['11/記事1', '11/記事2', '11/記事2', '11/トレンド'])
   r.db.close()
 })
 
-it('登録変更・解除・遅れた操作をサーバー別に扱い、途中で登録したチャンネルは次号から届ける', async () => {
+it('チャンネルごとに登録し、同じチャンネルの再登録をまとめ、登録が遅いチャンネルは次号から届ける', async () => {
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now - 1)
   const r = registry()
-  await r.change('1', '11', '登録', 101); await r.change('2', '22')
+  await r.change('1', '11'); await r.change('1', '12'); await r.change('1', '11', '91')
   vi.setSystemTime(now + 1)
-  await r.change('3', '33')
+  await r.change('2', '22')
   await r.publish({ time: now, parts: ['初日'] })
-  await r.change('1', '12', '登録', 103); await r.change('1', '11', '登録', 101)
-  await r.change('2', '22', '解除')
-  const http = vi.fn(async (url: string) => Response.json({ id: '123', channel_id: url.split('/').at(-2) }))
-  vi.stubGlobal('fetch', http)
-  await r.alarm(); expect(http).not.toHaveBeenCalled()
-  vi.setSystemTime(now + 86400000)
-  await r.publish({ time: now + 86400000, parts: ['翌日'] }); await r.alarm()
-  expect(http.mock.calls.map(([url]) => url.split('/').at(-2)).sort()).toEqual(['12', '33'])
+  expect(r.db.prepare('SELECT channel FROM webhook_delivery ORDER BY channel').all().map(x => x.channel)).toEqual(['11','12'])
+  expect(r.db.prepare('SELECT hook FROM webhook_subscription WHERE channel = ?').get('11')?.hook).toBe('91')
+  await r.change('1', '31', '91')
+  expect(r.db.prepare('SELECT channel FROM webhook_delivery').all().map(x => x.channel)).toEqual(['12'])
   r.db.close()
 })
 
