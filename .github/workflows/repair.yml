@@ -1,0 +1,176 @@
+name: Solによる修正PR
+on:
+  workflow_call:
+    inputs:
+      incident: {type: string, required: true}
+      fingerprint: {type: string, required: true}
+      day: {type: string, required: true}
+      probe: {type: boolean, default: false}
+      smoke: {type: boolean, default: false}
+    secrets:
+      alert_hook: {required: true}
+permissions:
+  contents: read
+concurrency:
+  group: asasift-sol-repair-${{ inputs.fingerprint || 'probe' }}
+  cancel-in-progress: false
+env:
+  FINGERPRINT: ${{ inputs.fingerprint }}
+jobs:
+  probe:
+    if: inputs.probe && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions: {contents: read, id-token: write}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: node scripts/repair-agent.mjs probe
+  smoke:
+    if: inputs.probe && inputs.smoke && github.ref == 'refs/heads/main'
+    permissions: {contents: read}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: 模擬修正で回帰テストと全体検証を通す
+        env:
+          FINGERPRINT: '0123456789abcdef0123'
+          REPAIR_DIR: ${{ runner.temp }}/sample-proposal
+        run: |
+          mkdir -p "$REPAIR_DIR"
+          echo 'export const sampleResult = 0' > src/repair-sample.ts
+          git add src/repair-sample.ts
+          git -c user.name=fixture -c user.email=fixture@example.invalid commit -m fixture
+          node --input-type=module <<'JS'
+          import {writeFileSync} from 'node:fs'
+          writeFileSync(process.env.REPAIR_DIR+'/proposal.json',JSON.stringify({edits:[{path:'src/repair-sample.ts',before:' = 0',after:' = 1'}],
+            test:"import {expect,it} from 'vitest'\nimport {sampleResult} from '../src/repair-sample'\nit('修正結果を確認',()=>expect(sampleResult).toBe(1))\n"}))
+          JS
+          bash scripts/verify-repair.sh
+  generate:
+    if: "!inputs.probe && github.ref == 'refs/heads/main' && vars.ASASIFT_REPAIR_ENABLED == 'true'"
+    permissions: {contents: read, pull-requests: read, id-token: write}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      proposed: ${{ steps.agent.outputs.proposed }}
+      started: ${{ steps.start.outputs.started }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: 対象を確認
+        id: eligible
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DAY: ${{ inputs.day }}
+        run: |
+          [[ "$FINGERPRINT" =~ ^[a-f0-9]{20}$ && "$DAY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+          open=$(gh pr list --state open --search "in:title $FINGERPRINT" --json headRefName --jq '.[].headRefName')
+          if ! grep -q "^repair/$FINGERPRINT-" <<< "$open"; then echo 'eligible=true' >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.eligible.outputs.eligible == 'true'
+        id: prior
+        with:
+          key: repair-attempt-v1-${{ inputs.day }}-${{ inputs.fingerprint }}
+          path: .repair-attempt
+          lookup-only: true
+      - id: start
+        if: steps.eligible.outputs.eligible == 'true' && steps.prior.outputs.cache-hit != 'true'
+        run: |
+          touch .repair-attempt
+          echo 'started=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.start.outputs.started == 'true'
+        with:
+          key: repair-attempt-v1-${{ inputs.day }}-${{ inputs.fingerprint }}
+          path: .repair-attempt
+      - id: agent
+        if: steps.start.outputs.started == 'true'
+        env:
+          REPAIR_BUDGET: ${{ vars.ASASIFT_REPAIR_MAX_USD }}
+          INCIDENT: ${{ inputs.incident }}
+          REPAIR_DIR: ${{ runner.temp }}/repair
+        run: node scripts/repair-agent.mjs generate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.start.outputs.started == 'true'
+        with:
+          name: sol-usage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repair/usage.json
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.agent.outputs.proposed == 'true'
+        with:
+          name: proposal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repair/proposal.json
+          retention-days: 7
+  verify:
+    needs: generate
+    if: needs.generate.outputs.proposed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: proposal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repair
+      - name: 隔離した環境で再現テストと全体検証
+        env:
+          REPAIR_DIR: ${{ runner.temp }}/repair
+        run: bash scripts/verify-repair.sh
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {contents: write, pull-requests: write}
+    outputs:
+      url: ${{ steps.pr.outputs.url }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: proposal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repair
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPAIR_DIR: ${{ runner.temp }}/repair
+          INCIDENT: ${{ inputs.incident }}
+        run: |
+          [[ "$FINGERPRINT" =~ ^[a-f0-9]{20}$ ]]
+          node scripts/repair-agent.mjs apply all
+          branch="repair/$FINGERPRINT-$GITHUB_RUN_ID"
+          git switch -c "$branch"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- src "tests/repair-$FINGERPRINT.test.ts"
+          git diff --cached --check
+          git commit -m "Solによる修正案 $FINGERPRINT"
+          git push origin "HEAD:refs/heads/$branch"
+          node scripts/repair-report.mjs body > "$RUNNER_TEMP/repair-pr.md"
+          url=$(gh pr create --draft --base main --head "$branch" --title "朝刊の自動修正案 $FINGERPRINT" --body-file "$RUNNER_TEMP/repair-pr.md")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+  report:
+    needs: [generate, verify, publish]
+    if: always() && needs.generate.outputs.started == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        continue-on-error: true
+        with:
+          name: sol-usage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repair
+      - name: 費用と結果を記録・通知
+        env:
+          REPAIR_DIR: ${{ runner.temp }}/repair
+          PR_URL: ${{ needs.publish.outputs.url }}
+          VERIFICATION: ${{ needs.verify.result }}
+          PUBLISH: ${{ needs.publish.result }}
+          ALERT_WEBHOOK: ${{ secrets.alert_hook }}
+        run: node scripts/repair-report.mjs

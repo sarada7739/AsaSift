@@ -1,7 +1,8 @@
 import { postDiscord } from '../discord'
 import { dayMs, jstDay } from '../utils/core'
-import { inspect, type Check } from './check'
+import { inspect, repairHints, type Check } from './check'
 import type { Snapshot } from './audit'
+import { routeRepair } from './repair-access'
 
 interface Env {
   COORDINATOR: DurableObjectNamespace
@@ -16,6 +17,7 @@ interface Run {
   attempts: number
   resultAt?: number
   alarmFailed?: boolean
+  repairHints?: string[]
 }
 export class MorningWatch {
   constructor(private ctx: DurableObjectState, private env: Env) {}
@@ -23,7 +25,8 @@ export class MorningWatch {
   async fetch(request: Request) {
     if (request.method === 'GET' && new URL(request.url).pathname === '/execution') {
       const run = await this.ctx.storage.get<Run>('run')
-      return Response.json({ resultAt: run?.resultAt ?? null, failed: !!run?.alarmFailed, notifyFailed: run?.phase === 'notify' && run.attempts >= 3 })
+      return Response.json({ resultAt: run?.resultAt ?? null, failed: !!run?.alarmFailed, notifyFailed: run?.phase === 'notify' && run.attempts >= 3,
+        ...(run?.repairHints?.length ? {repairHints:run.repairHints} : {}) })
     }
     const time = Number(new URL(request.url).searchParams.get('time'))
     if (request.method !== 'POST' || !Number.isSafeInteger(time) || time <= 0) return new Response(null, { status: 400 })
@@ -92,6 +95,7 @@ export class MorningWatch {
         return
       }
       const details = check.issues.slice(0, 8).map(s => s.replace(/https?:\/\/\S+/gi, '').replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 180))
+      run.repairHints = repairHints(check.issues)
       run.alert = '⚠️ AsaSift 朝刊の異常（' + day + '）\n' + details.map(s => '・' + s).join('\n') +
         (check.issues.length > details.length ? '\nほか' + (check.issues.length - details.length) + '件' : '')
       // 通知先の障害でも、再照合で元の異常を取り消さず同じ報告を再送できるようにする。
@@ -119,6 +123,7 @@ export default {
   },
   async fetch(request: Request, env: Env) {
     const url = new URL(request.url)
+    if (url.pathname==='/sol-repair' || url.pathname==='/sol-repair/probe') return routeRepair(request,env.COORDINATOR,url.pathname.endsWith('/probe'))
     if (request.method !== 'GET' || url.pathname !== '/health' || !env.STATUS_READ_TOKEN ||
       request.headers.get('Authorization') !== 'Bearer ' + env.STATUS_READ_TOKEN) return new Response(null, {status:404})
     const day = url.searchParams.get('day') ?? ''

@@ -31,7 +31,7 @@ export function log(level: string, event: string, fields: Record<string, string 
   const levels = ['debug', 'info', 'warn', 'error', 'silent']
   if (levels.indexOf(severity) >= levels.indexOf(level)) console.log(JSON.stringify({ level: severity, event, ...fields }))
 }
-export async function limitedText(response: Response, limit: number) {
+export async function limitedText(response: Pick<Response,'body'>, limit: number) {
   if (!response.body) return ''
   const reader = response.body.getReader()
   const decoder = new TextDecoder()

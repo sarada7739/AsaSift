@@ -1,4 +1,5 @@
 import { appendFile, readFile, mkdir, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { findings, issueDay, validHealth } from '../src/monitor/external.ts'
 
@@ -33,6 +34,14 @@ async function main() {
     return
   }
   const issues = findings(day,Date.now(),health)
+  const symptoms = [...new Set([...Object.values(issues), ...(health?.monitor?.repairHints ?? [])])].sort()
+  if (health?.news?.state==='failed' && ['list','rank','read','prepare','send','mirror','finish'].includes(health.news.phase) &&
+      Number.isSafeInteger(health.news.failures)) symptoms.push('配信の停止段階 '+health.news.phase+'、記録された失敗 '+health.news.failures+'回')
+  if (symptoms.length && env.GITHUB_OUTPUT) {
+    const incident = JSON.stringify(symptoms)
+    const fingerprint = createHash('sha256').update(incident).digest('hex').slice(0,20)
+    await appendFile(env.GITHUB_OUTPUT,'incident='+Buffer.from(incident).toString('base64url')+'\nfingerprint='+fingerprint+'\n')
+  }
   const file = '.external-watch/' + day + '.json'
   let sent = []
   try { sent = JSON.parse(await readFile(file,'utf8')) } catch (e) { if (e.code !== 'ENOENT') throw e }

@@ -2,6 +2,19 @@ import { hash } from '../utils/core'
 import type { ArticlePlan, Snapshot } from './audit'
 
 export interface Check { issues: string[]; retry?: boolean }
+
+// 非公開記事の見出しやURLを外部の修正ジョブに渡さず、検証できる症状だけを残す。
+export function repairHints(issues: string[]) {
+  return [...new Set(issues.map(issue => {
+    const detail = issue.split('：').at(-1) ?? ''
+    if (/^識別子の表記を要確認（[A-Za-z]\w{0,79}）$/.test(detail)) return detail
+    if (/^原題と金額が異なる可能性（[\d,.万億兆米ドル →]{1,100}）$/.test(detail)) return detail
+    const known = ['出典が不足','本文未取得の短報形式が不一致','冒頭の掲載件数または媒体別内訳が不一致','掲載予定の記事が重複しています。',
+      '送信予定文と実投稿が不一致','受領IDが重複','受領記録なし','送信記録がありません。','Discord上に見当たりません','Discordの投稿を確認できません',
+      'すべての媒体で一覧を取得できませんでした。','配信処理が途中で停止しました。','朝7時の配信開始記録がありません。']
+    return known.includes(detail) ? detail : '監視が配信状態の異常を検知。コード原因を再現できるか確認する'
+  }))].slice(0,12)
+}
 type Read = (id: string) => Promise<string | null>
 
 function checkArticle(plan: ArticlePlan, text: string) {
@@ -18,7 +31,7 @@ function checkArticle(plan: ArticlePlan, text: string) {
   const amounts = title.match(/[\d,.]+[万億兆]?米ドル/g) ?? []
   const value = (s: string) => Number(s.replace(/[万億兆]?米ドル$/, '').replaceAll(',', '')) *
     (s.includes('兆') ? 1e12 : s.includes('億') ? 1e8 : s.includes('万') ? 1e4 : 1)
-  if (plan.amounts.length === 1 && amounts.length === 1 && value(amounts[0]) !== value(plan.amounts[0])) issues.push('原題と金額が異なる可能性')
+  if (plan.amounts.length === 1 && amounts.length === 1 && value(amounts[0]) !== value(plan.amounts[0])) issues.push('原題と金額が異なる可能性（'+plan.amounts[0]+' → '+amounts[0]+'）')
   return issues
 }
 

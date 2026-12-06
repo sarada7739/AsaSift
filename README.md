@@ -79,6 +79,18 @@ GitHub Actions の「朝刊の外部監視」は、Cloudflareの外から、毎�
 
 監視WorkerのSecret `STATUS_READ_TOKEN` とGitHub Actions Secret `ASASIFT_STATUS_READ_TOKEN` には同じ専用の読み取りキーを登録します。GitHubの `ASASIFT_ALERT_WEBHOOK` は管理チャンネルのWebhook、リポジトリ変数 `ASASIFT_STATUS_URL` は監視WorkerのHTTPSの `/health`、`ASASIFT_WATCH_FROM` は監視を開始する朝刊の日付です。照会にはBearer認証が必要です。返す情報は当日・前日の実行状態と結果の記録時刻に限ります。
 
+### 自動修正の費用と停止方法
+
+GitHub Actionsの外部監視が異常を見つけると、修正用ジョブがGPT-6.2 Solに関係するファイルを選ばせ、選んだソースとテストを基に修正案を求めます。APIはStandard、推論強度medium、最大2回。根拠がない場合は見送ります。同じ日の同じ症状の組み合わせはActionsキャッシュで再実行を抑え、同じ症状で未解決の修正PRがあれば新規生成を見送ります。
+
+修正前に新しい回帰テストが失敗し、修正後に成功したことを隔離環境で確認します。全テスト、型、Lint、ビルドにも通ったときだけ専用ブランチから修正PRを開きます。モデルが編集できるのは既存の `src/**/*.ts` と新しい回帰テストです。PR作成後は本人が差分をレビューして承認します。マージとWorkerの本番デプロイは手動です。
+
+停止するにはGitHubの **Settings → Secrets and variables → Actions → Variables** で `ASASIFT_REPAIR_ENABLED` を `false` にします。実行中の修正はActions画面からキャンセルできます。再開時は `true` に戻します。朝刊と異常監視はそのまま動きます。モデルの呼び出しには朝刊Workerに登録済みのOpenAIキーを使用します。GitHubの短命IDトークンでワークフロー、リポジトリ、ブランチ、実行種別を検証し、指定モデルのソース読取・修正提案だけを中継します。同じ実行・段階の重複呼び出しは、APIリクエスト前にDurable Objectでも抑止します。手動実行では接続だけを確認します。PR通知は既存の `ASASIFT_ALERT_WEBHOOK` を使います。
+
+1回の修正の予算目安は変数 `ASASIFT_REPAIR_MAX_USD` で指定し、初期値は0.50米ドルです。各呼び出し前に入力サイズと最大出力から保守的に見積もり、予算に収まる場合だけ実行します。APIの利用量から通常入力・キャッシュ読取・30分書込・出力を別々に計算し、PR見送りや検証失敗も含めて非公開DiscordとActionsのサマリーに推定額を表示します。通信断などで測れなかった呼び出しは未確定と表示します。単価は2026-12-06時点で、各100万トークンあたり順に2・0.10・2.50・10米ドルです。[モデル料金](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+
+月別集計は `npm run repair:cost -- 2026-12`。GitHub CLIの読み取り権限で90日間保存の使用量記録を集計します。集計対象は取得できた記録に限ります。最終的な請求額はOpenAI側で確認してください。
+
 ## 初回デプロイ
 
 1. CloudflareのWorkers Freeアカウントを用意し、配信対象のDiscordチャンネルでWebhookを作成します。

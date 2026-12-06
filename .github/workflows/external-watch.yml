@@ -5,16 +5,25 @@ on:
     - cron: '15 * * * *'
     - cron: '5,25,35,45,55 22,23 * * *'
   workflow_dispatch:
+    inputs:
+      test_repair:
+        description: '模擬の修正案を隔離環境で検証する（API利用・PR作成・通知なし）'
+        type: boolean
+        default: false
 permissions:
   contents: read
-concurrency:
-  group: asasift-external-watch
-  cancel-in-progress: false
 jobs:
   inspect:
+    concurrency:
+      group: asasift-external-watch
+      cancel-in-progress: false
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      day: ${{ steps.clock.outputs.day }}
+      incident: ${{ steps.inspect.outputs.incident }}
+      fingerprint: ${{ steps.inspect.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -45,3 +54,19 @@ jobs:
         with:
           path: .external-watch/
           key: asasift-notices-v1-${{ steps.clock.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+  repair:
+    needs: inspect
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (vars.ASASIFT_REPAIR_ENABLED == 'true' && needs.inspect.outputs.incident != ''))
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+    uses: ./.github/workflows/repair.yml
+    with:
+      incident: ${{ needs.inspect.outputs.incident }}
+      fingerprint: ${{ needs.inspect.outputs.fingerprint }}
+      day: ${{ needs.inspect.outputs.day }}
+      probe: ${{ github.event_name == 'workflow_dispatch' }}
+      smoke: ${{ github.event_name == 'workflow_dispatch' && inputs.test_repair == true }}
+    secrets:
+      alert_hook: ${{ secrets.ASASIFT_ALERT_WEBHOOK }}

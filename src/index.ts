@@ -13,6 +13,7 @@ import { localServices } from './pipeline/local'
 import type { Bindings, Ledger } from './types'
 import { jstDay, log } from './utils/core'
 import { snapshot, type Audit } from './monitor/audit'
+import { inferRepair } from './monitor/repair-access'
 
 type Env = Bindings & { LOCAL_DEMO?: string }
 class SqlLedger implements Ledger {
@@ -38,6 +39,8 @@ export class NewsCoordinator {
 
   async fetch(request: Request) {
     const url = new URL(request.url)
+    if (request.method==='GET' && url.pathname==='/repair-ready') return new Response(null,{status:this.env.OPENAI_API_KEY?204:503})
+    if (request.method==='POST' && url.pathname==='/repair-infer') return inferRepair(request,this.env.OPENAI_API_KEY,this.ctx.storage)
     if (request.method === 'GET' && url.pathname === '/execution') {
       const day = url.searchParams.get('day')
       const [job, complete, fatal] = await Promise.all([
@@ -47,7 +50,7 @@ export class NewsCoordinator {
       // 前日のジョブが停止したままでも、当日の配信開始を妨げる。
       const stopped = job ? job.failures >= 3 || fatal === job.time : !!fatal && jstDay(fatal) === day && (!complete || fatal > complete)
       const state = stopped ? 'failed' : active ? 'running' : complete && jstDay(complete) === day ? 'done' : 'missing'
-      return Response.json({ state })
+      return Response.json({ state, ...(stopped && job ? {phase:job.phase,failures:job.failures} : {}) })
     }
     if (request.method === 'GET' && url.pathname === '/audit') {
       const day = url.searchParams.get('day') ?? ''

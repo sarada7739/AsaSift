@@ -5,8 +5,8 @@ export function issueDay(now: number) {
 
 export interface WatchHealth {
   day: string
-  news: { state: 'missing' | 'running' | 'failed' | 'done' } | null
-  monitor: {resultAt: number | null; failed: boolean; notifyFailed: boolean} | null
+  news: { state: 'missing' | 'running' | 'failed' | 'done'; phase?:string; failures?:number } | null
+  monitor: {resultAt: number | null; failed: boolean; notifyFailed: boolean; repairHints?: string[]} | null
 }
 export function validHealth(value: unknown, day: string): value is WatchHealth {
   if (!value || typeof value !== 'object' || !('day' in value) || value.day !== day ||
@@ -15,7 +15,8 @@ export function validHealth(value: unknown, day: string): value is WatchHealth {
   return (n === null || (!!n && typeof n === 'object' && 'state' in n && ['missing','running','failed','done'].includes(String(n.state)))) &&
     (m === null || (!!m && typeof m === 'object' && 'resultAt' in m &&
       (m.resultAt === null || (typeof m.resultAt === 'number' && Number.isSafeInteger(m.resultAt) && m.resultAt > 0)) &&
-      'failed' in m && typeof m.failed === 'boolean' && 'notifyFailed' in m && typeof m.notifyFailed === 'boolean'))
+      'failed' in m && typeof m.failed === 'boolean' && 'notifyFailed' in m && typeof m.notifyFailed === 'boolean' &&
+      (!('repairHints' in m) || (Array.isArray(m.repairHints) && m.repairHints.length<=12 && m.repairHints.every(s=>typeof s==='string' && s.length<=160)))))
 }
 export function findings(day: string, now: number, health: WatchHealth | null) {
   const issues: Record<string,string> = {}
