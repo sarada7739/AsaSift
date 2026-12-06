@@ -39,7 +39,7 @@ it('以前の記録を残し、別プロセスで直近5件と再開地点を読
 
 it('一括検証の失敗工程と、再試行で成功したことを順に記録する', async () => {
   for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'eslint.config.js',
-    'vitest.config.ts', 'wrangler.jsonc', 'wrangler.local.jsonc']) await writeFile(join(project, file), '{}')
+    'vitest.config.ts', 'wrangler.jsonc', 'wrangler.local.jsonc', 'wrangler.monitor.jsonc']) await writeFile(join(project, file), '{}')
   const npm = join(project, 'mock-npm.cjs')
   await writeFile(npm, 'process.exit(process.argv[3] === process.env.FAIL_STEP ? 1 : 0)')
   // Windowsで大文字のNPM_EXECPATHがモックより優先されるのを防ぐ。

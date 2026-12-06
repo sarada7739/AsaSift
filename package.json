@@ -10,7 +10,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests",
-    "build": "wrangler deploy --dry-run --outdir dist",
+    "build": "wrangler deploy --dry-run --outdir dist && wrangler deploy --dry-run --config wrangler.monitor.jsonc --outdir dist/monitor",
     "dev": "wrangler dev --config wrangler.local.jsonc --ip 127.0.0.1 --test-scheduled",
     "demo": "vitest run tests/pipeline.test.ts -t 朝刊",
     "guide": "node scripts/guide.mjs",

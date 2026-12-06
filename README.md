@@ -65,6 +65,14 @@ curl "http://127.0.0.1:8787/cdn-cgi/local/scheduled?cron=0+22+*+*+*"
 
 実サービスを使う手動検証も可能です。実投稿と実サービス利用を意図する場合に限り、本番設定を別名にコピーし、テスト専用Webhookを `.dev.vars` に保存します。必要に応じてコピーのBrowser bindingに `"remote": true` を指定し、`npx wrangler dev --config コピーした設定ファイル名 --ip 127.0.0.1 --test-scheduled` で起動します。先ほどと同じローカルCronを呼びます。AIはCloudflareアカウントの利用量を消費します。KV・DOはローカル設定のまま検証できます。[開発時のBindings](https://developers.cloudflare.com/workers/local-development/bindings-per-env/)・[Browser Runの開発設定](https://developers.cloudflare.com/browser-run/reference/wrangler/)
 
+## 朝刊の監視
+
+朝刊Workerをデプロイした後、`npx wrangler deploy --config wrangler.monitor.jsonc` で監視Workerを公開します。日本時間の毎朝8時に、監視専用のCronが7時の実行記録とDiscordが受領した各投稿を照合します。掲載予定には代表媒体・出典・記事名を、分割した各投稿には送信前のハッシュと受領IDを記録します。監視はWebhookの受領IDで朝刊の記事とトレンドを読み戻します。正常終了の0件を含め、問題がなければ通知はありません。
+
+通知先には本人用の非公開チャンネルを用意し、そのWebhookをGit管理外の `.dev.vars.production` に `ALERT_DISCORD_WEBHOOK_URL` として保存します。`node scripts/connect-monitor.mjs` は朝刊と通知先のチャンネルが異なることを読み取りで確認し、監視WorkerのSecretに登録します。チャンネルの閲覧権限はDiscord側で設定します。メールは使用しません。
+
+配信中または通信障害なら8:10に再確認します。未起動、全媒体取得失敗、分割投稿の欠落、予定文との差、出典・媒体別内訳・短報形式の不一致などを検出します。識別子からアンダースコアが落ちた形や、原題と日本語見出しで比較可能な米ドル額の違いも確認候補にします。通知中に障害が起きた場合は報告を保存し、最長1時間の間隔で再送します。ログの `morning_check_ok` は正常、`morning_alert_pending` は通知保留、`morning_alert_delivered` はDiscordの受領確認です。
+
 ## 初回デプロイ
 
 1. CloudflareのWorkers Freeアカウントを用意し、配信対象のDiscordチャンネルでWebhookを作成します。

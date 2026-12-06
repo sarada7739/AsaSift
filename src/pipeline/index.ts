@@ -7,6 +7,7 @@ import { formatContents, formatStory, splitMessage, trends } from '../discord'
 import { allowed, fresh, jstDay, log } from '../utils/core'
 import { AccessError } from '../crawler/http'
 import { summaryContext } from '../ai'
+import { planArticle, planParts, type Audit } from '../monitor/audit'
 
 export interface Services {
   sites: Site[]
@@ -25,6 +26,7 @@ export interface Services {
 }
 type Ranked = { item: Candidate; score: number }
 export interface Job {
+  audit?: Audit
   time: number
   phase: 'list' | 'rank' | 'read' | 'prepare' | 'send' | 'mirror' | 'finish'
   siteIds: string[]
@@ -135,6 +137,7 @@ export async function step(s: Services, job: Job) {
     case 'prepare': {
       const remaining = Math.max(0, cfg.maxPosts - (await budget.read()).posts)
       job.stories = job.stories.slice(0, remaining)
+      job.audit ??= { time: job.time, sites: job.ok.length, plan: job.stories.map(story => planArticle(story, s.sites)), parts: [] }
       const story = job.stories[0]
       job.part = 0
       if (story) {
@@ -143,10 +146,12 @@ export async function step(s: Services, job: Job) {
           '\n' + formatContents(job.stories, s.sites) +
           '\n対象 ' + s.sites.filter(x => x.enabled).length + '媒体 ｜ 一覧取得成功 ' + job.ok.length + '媒体\n\n' : ''
         job.chunks = splitMessage(header + formatStory(story, s.sites))
+        await planParts(job.audit, job.done.length, job.chunks)
         job.delivery = 'story'
         job.phase = 'send'
       } else if (job.done.length) {
         job.chunks = splitMessage(trends(job.done, await s.trend(job.done)))
+        await planParts(job.audit, -1, job.chunks)
         job.delivery = 'trend'
         job.phase = 'send'
       } else job.phase = 'finish'
@@ -155,6 +160,8 @@ export async function step(s: Services, job: Job) {
     case 'send': {
       // Discordが明示的なメッセージIDを返した断片だけ進める。
       const messageId = await s.send(job.chunks[job.part])
+      const part = job.audit?.parts.at(job.part - job.chunks.length)
+      if (part) part.id = messageId
       log(cfg.logLevel, 'discord_acknowledged', { messageId, jobTime: job.time, kind: job.delivery ?? 'story', part: job.part + 1 }, 'info')
       job.part++
       if (job.part === job.chunks.length) {
@@ -181,7 +188,8 @@ export async function step(s: Services, job: Job) {
       const cursors = await ledger.get<Record<string, number>>('cursors') ?? {}
       for (const [id, start] of Object.entries(job.since)) cursors[id] ??= start
       for (const site of job.ok) cursors[site] = Math.max(cursors[site] ?? 0, job.time)
-      await ledger.put({ cursors, lastFinished: job.time, job: null })
+      const morning = new Date(job.time + 9 * 3600000).toISOString().slice(11, 16) === '07:00'
+      await ledger.put({ cursors, lastFinished: job.time, job: null, ...(morning && job.audit ? { morningAudit: job.audit } : {}) })
       log(cfg.logLevel, 'digest_finished', { sites: job.ok.length, posted: job.done.length }, 'info')
       return true
     }

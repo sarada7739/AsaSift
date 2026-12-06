@@ -4,7 +4,7 @@ import { Analyst } from './ai'
 import { RenderSession } from './crawler/browser'
 import { Crawler } from './crawler'
 import { unavailable } from './crawler/community'
-import { postDiscord } from './discord'
+import { postDiscord, readDiscord } from './discord'
 import { research } from './research'
 import { Budget } from './storage/budget'
 import { Delivered } from './storage/history'
@@ -12,6 +12,7 @@ import { newJob, step, type Job, type Services } from './pipeline'
 import { localServices } from './pipeline/local'
 import type { Bindings, Ledger } from './types'
 import { log } from './utils/core'
+import { snapshot, type Audit } from './monitor/audit'
 
 type Env = Bindings & { LOCAL_DEMO?: string }
 class SqlLedger implements Ledger {
@@ -36,6 +37,19 @@ export class NewsCoordinator {
   constructor(private ctx: DurableObjectState, private env: Env) { this.ledger = new SqlLedger(ctx.storage) }
 
   async fetch(request: Request) {
+    const url = new URL(request.url)
+    if (request.method === 'GET' && url.pathname === '/audit') {
+      const day = url.searchParams.get('day') ?? ''
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return new Response(null, { status: 400 })
+      const [job, finished] = await Promise.all([this.ledger.get<Job>('job'), this.ledger.get<Audit>('morningAudit')])
+      return Response.json(snapshot(day, job, finished))
+    }
+    if (request.method === 'GET' && /^\/audit\/messages\/\d{1,22}$/.test(url.pathname)) {
+      try {
+        const content = await readDiscord(this.env.DISCORD_WEBHOOK_URL, url.pathname.split('/').at(-1)!)
+        return Response.json({ content })
+      } catch { return new Response(null, { status: 503 }) }
+    }
     const time = Number(new URL(request.url).searchParams.get('time'))
     if (request.method !== 'POST' || !Number.isSafeInteger(time) || time <= 0) return new Response(null, { status: 400 })
     await this.ctx.blockConcurrencyWhile(async () => {
