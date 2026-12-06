@@ -12,6 +12,7 @@ it('朝刊を選別・本文分析・出典統合・送信・記録し、再実�
   expect(f.mockAI.run).toHaveBeenCalledTimes(3)
   expect(f.sent).toHaveLength(2)
   expect(f.sent[0]).toMatch(/☀️ .*海外IT・AIニュース/)
+  expect(f.sent[0]).toContain('掲載1件｜媒体A 1件\n対象 2媒体 ｜ 一覧取得成功 2媒体')
   for (const s of ['2026/12/02','95/100','媒体A','媒体B','AIの考察','コンパイラ','原題']) expect(f.sent[0]).toContain(s)
   expect(f.sent[1]).toContain('今日の技術トレンド')
   expect(f.values.size).toBeGreaterThan(2)
@@ -83,11 +84,24 @@ it('本文の取得に失敗した場合は概要のみと明記する', async (
   const f = fixture()
   f.s.page = async () => { throw new Error('403') }
   await run(f.s)
-  expect(f.sent[0]).toContain('本文未取得')
+  expect(f.sent[0]).toContain('【見出しから｜本文未取得】')
+  expect(f.sent[0]).not.toContain('AIの考察')
+})
+it('追加事実のない分析を初回で採用し、短報に追加調査の予算を使わない', async () => {
+  const f = fixture({ ENABLE_DEEP_RESEARCH: 'true', OPENAI_MODEL: 'example', OPENAI_API_KEY: 'dummy' })
+  f.s.sites = [aSite]
+  f.s.rank = async () => [{ id: 0, score: 95 }]
+  f.mockAI.run.mockResolvedValue({ output: [{ type: 'message', content: [{ type: 'output_text',
+    text: JSON.stringify({ ...summary, evidence: [item.title], points: [], impact: '', outlook: '' }),
+  }] }] })
+  await run(f.s)
+  expect(f.sent[0]).toContain('【短報】\n' + summary.summary + '\n【出典】')
+  expect(f.mockAI.run).toHaveBeenCalledOnce()
+  expect(f.fakeOpenAI).not.toHaveBeenCalled()
 })
 it('分割配信の途中で失敗しても、受領済み断片を再送せずに続きから復旧する', async () => {
   const f = fixture()
-  f.s.analyze = async () => ({ ...summary, summary:'要'.repeat(600), impact:'影'.repeat(290),outlook:'考'.repeat(290),points:Array(4).fill('事'.repeat(190)) })
+  f.s.analyze = async () => ({ ...summary, summary:'要'.repeat(600), impact:'影'.repeat(290),outlook:'考'.repeat(290),points:Array.from({length:4}, (_,i) => i + '事'.repeat(190)) })
   const send = f.s.send
   f.s.send = async c => { if(f.sent.length===1) throw new Error('Discord HTTP 429'); return send(c) }
   await expect(run(f.s)).rejects.toThrow('429')
@@ -117,4 +131,16 @@ it('初回24時間と日次配信上限を適用する', async () => {
   await run(f.s)
   expect(f.sent).toEqual([])
   expect(f.values.size).toBe(0)
+})
+
+it('同日再実行で残り1枠なら、その枠で掲載する記事のみ冒頭に数える', async () => {
+  const f = fixture({ MAX_POSTED_ARTICLES: '3' })
+  await f.ledger.put({ budget: { ...await f.budget.read(), posts: 2 } })
+  f.s.list = async site => [{ ...item, site: site.id, title: site.name, url: site.listing + 'news/' + site.id }]
+  f.s.page = async (_, candidate) => ({ body: candidate.title })
+  f.s.analyze = async candidate => ({ ...summary, event: candidate.title, score: candidate.site === 'bb' ? 88 : 75 })
+  await run(f.s)
+  expect(f.sent[0]).toContain('掲載1件｜媒体B 1件\n対象 2媒体 ｜ 一覧取得成功 2媒体')
+  expect(f.sent.join('')).not.toContain('媒体A')
+  expect(f.sent).toHaveLength(2)
 })

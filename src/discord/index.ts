@@ -1,9 +1,21 @@
 import type { Story, Site, Candidate } from '../types'
 import type { Transport } from '../crawler/http'
 import { limitedText } from '../utils/core'
-import { mentionsPublisher, readerText } from './editorial'
+import { detailPoints, mentionsPublisher, readableAmounts, readerText } from './editorial'
 
-const safe = (s: string) => s.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, ' ').replace(/@/g, '＠').replace(/[<>\x60*_~|\\[\]]/g, '').replace(/(?:https?:\/\/|www\.)\S+/gi, '').trim()
+// Discordの装飾記号はエスケープし、画面に出る技術名の綴りを保つ。
+const safe = (s: string) => s.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, ' ')
+  .replace(/(?:https?:\/\/|www\.)\S+/gi, '').replace(/@(?=everyone\b|here\b|[!&]?\d+>)/gi, '＠')
+  .replace(/[<>\x60*_~|\\[\]]/g, '\\$&').trim()
+const japanese = (s: string) => safe(readableAmounts(readerText(s)))
+
+export function formatContents(stories: Story[], sites: Site[]) {
+  const counts = new Map<string, number>()
+  for (const { source } of stories) counts.set(source.site, (counts.get(source.site) ?? 0) + 1)
+  const bySite = [...counts].sort((a, b) => b[1] - a[1]).map(([id, count]) =>
+    safe(sites.find(site => site.id === id)?.name ?? id) + ' ' + count + '件')
+  return '掲載' + stories.length + '件｜' + bySite.join('・')
+}
 function citation(c: Candidate, sites: Site[]) {
   const date = !c.published ? '公開日時不明' : c.dayOnly ? c.published + '（時刻不明）' : new Date(c.published).toISOString().replace('T', ' ').replace('.000Z', ' UTC')
   const site = sites.find(s => s.id === c.site)
@@ -17,24 +29,26 @@ function citation(c: Candidate, sites: Site[]) {
 }
 export function formatStory(story: Story, sites: Site[]) {
   const a = story.analysis, lines: string[] = []
+  const points = detailPoints(story).map(japanese).filter(Boolean)
   if (a) {
-    const title = safe(readerText(a.titleJa))
+    const title = japanese(a.titleJa)
+    const summary = japanese(a.summary)
     lines.push('🔥 重要度 ' + a.score + '/100 ｜ ' + safe(a.category))
-    if (title) lines.push('**' + title + '**')
-    lines.push('原題　' + safe(story.source.title))
-    if (!story.full) lines.push('※ 本文未取得。見出し・概要のみを使用。')
-    const summary = safe(readerText(a.summary))
-    const points = a.points.map(p => safe(readerText(p))).filter(Boolean)
-    const impact = safe(readerText(a.impact))
-    const outlook = safe(readerText(a.outlook))
-    if (summary) lines.push('【概要・記事の事実】', summary)
-    if (points.length) lines.push('【注目ポイント】', ...points.map(p => '・' + p))
-    if (impact) lines.push('【エンジニアへの影響・AIの考察】', impact)
-    if (outlook) lines.push('【今後の影響・AIの考察】', outlook)
+    if (points.length) {
+      if (title) lines.push('**' + title + '**')
+      lines.push('原題　' + safe(story.source.title))
+      if (summary) lines.push('【概要・記事の事実】', summary)
+      lines.push('【注目ポイント】', ...points.map(p => '・' + p))
+      const impact = japanese(a.impact), outlook = japanese(a.outlook)
+      if (impact) lines.push('【エンジニアへの影響・AIの考察】', impact)
+      if (outlook) lines.push('【今後の影響・AIの考察】', outlook)
+    } else {
+      lines.push(story.full ? '【短報】' : '【見出しから｜本文未取得】', summary || title || safe(story.source.title))
+    }
   } else if (sites.find(site => site.id === story.source.site)?.provider === 'headline-rss') lines.push('【公式RSS・見出し配信】')
   else lines.push('【AI要約なし・見出し配信】', safe(story.source.title))
-  if (story.research) {
-    const text = safe(readerText(story.research.text))
+  if (points.length && story.research) {
+    const text = japanese(story.research.text)
     if (text) lines.push('【追加調査】', text, ...story.research.urls.map(url => '<' + url + '>'))
   }
   lines.push('【出典】', ...story.sources.map(c => citation(c, sites)))
@@ -55,7 +69,7 @@ export function splitMessage(text: string, limit = 1950) {
   return chunks
 }
 export function trends(stories: Story[], analysis?: string) {
-  if (analysis && !mentionsPublisher(analysis)) return '📊 今日の技術トレンド・AIの考察\n' + safe(analysis)
+  if (analysis && !mentionsPublisher(analysis)) return '📊 今日の技術トレンド・AIの考察\n' + japanese(analysis)
   const counts = new Map<string, number>()
   for (const s of stories) if (s.analysis) counts.set(s.analysis.category, (counts.get(s.analysis.category) || 0) + 1)
   if (!counts.size) return '📊 今日の技術トレンド\nAI分析済みの記事がないため、傾向の集計を省略しました。'

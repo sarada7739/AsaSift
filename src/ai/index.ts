@@ -13,7 +13,7 @@ const sentence = (max: number) => z.string().trim().min(1).max(max).refine(s => 
 const score = z.number().int().min(0).max(100)
 export const analysisSchema = z.strictObject({
   titleJa: sentence(150), summary: sentence(650), score, category: z.enum(categories),
-  points: z.array(sentence(200)).max(4), impact: sentence(300), outlook: sentence(300), event: sentence(160),
+  points: z.array(sentence(200)).max(4), impact: sentence(300).or(z.literal('')), outlook: sentence(300).or(z.literal('')), event: sentence(160),
 })
 const ranking = z.strictObject({ items: z.array(z.strictObject({ id: z.number().int().nonnegative(), score })).max(16) })
 const grounded = analysisSchema.extend({ evidence: z.array(z.string().trim().min(4).max(maxQuoteLength)).min(1).max(3) })

@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest'
-import { formatStory, trends } from '../src/discord'
+import { formatContents, formatStory, trends } from '../src/discord'
+import { sites } from '../src/config/sites'
+import { readableAmounts } from '../src/discord/editorial'
 import type { Story } from '../src/types'
 import { aSite, item, summary } from './support'
 
@@ -34,4 +36,50 @@ it('追加調査から自己言及だけを取り除き、空の欄や引用だ�
 
 it('トレンドが配信元自身に言及した場合は記事のカテゴリ集計を返す', () => {
   expect(trends([story], '当サービスにとっても運用費が重要です。')).toBe('📊 今日の技術トレンド\n開発ツールが1件。')
+})
+
+it('原題・日本語見出し・本文・トレンドにある識別子をDiscordで文字どおり表示する', () => {
+  const title = 'Claude stop_reason and tool_use'
+  const fact = 'stop_reason が tool_use ならツールの結果を返す。'
+  const text = formatStory({ ...story, source: { ...item, title },
+    analysis: { ...summary, titleJa: 'Claudeのstop_reason', summary: fact } }, [aSite])
+  expect(text).toContain('**Claudeのstop\\_reason**')
+  expect(text).toContain('原題　Claude stop\\_reason and tool\\_use')
+  expect(text).toContain('stop\\_reason が tool\\_use')
+  expect(trends([story], fact)).toContain('stop\\_reason が tool\\_use')
+})
+
+it('事実が1つのときは金額を日本語で1回だけ伝え、詳報の原題は原語で保つ', () => {
+  const title = 'Binance botou US$ 10 milhões contra a IA'
+  const source = { ...item, title }
+  const fact = 'Binanceは対策にUS$ 10 Miを投じる。'
+  const analysis = { ...summary, titleJa: 'Binanceが対策にUS$ 10 milhões', summary: fact, points: ['Binanceは対策に1,000万米ドルを投じる。'] }
+  const text = formatStory({ ...story, source, analysis }, [aSite])
+  expect(text).toContain('【短報】\nBinanceは対策に1,000万米ドルを投じる。\n【出典】')
+  expect(text.match(/1,000万米ドル/g)).toHaveLength(1)
+  expect(text).not.toMatch(/注目ポイント|AIの考察|US\$/)
+  expect(formatStory({ ...story, source, analysis: { ...analysis, points: ['チームが試験結果を公開した。'] } }, [aSite])).toContain('原題　' + title)
+  expect(readableAmounts('USD 1.25 million、US$ 1,5 milhão')).toBe('125万米ドル、150万米ドル')
+  const other = 'R$ 10 milhões、US$ 1,500 million、$0.175/s、US$ 10 minimum'
+  expect(readableAmounts(other)).toBe(other)
+})
+
+it('本文未取得の記事は保存済みの分析に推測や追加調査があっても見出しからの短報にする', () => {
+  const text = formatStory({ ...story, full: false, research: { text: '追加の背景', urls: [] } }, [aSite])
+  expect(text).toContain('【見出しから｜本文未取得】\n' + summary.summary + '\n【出典】')
+  expect(text).toContain(item.url)
+  expect(text).not.toMatch(/注目ポイント|AIの考察|追加の背景|今後の影響/)
+})
+
+it('Expoの実行時間と各レーンが残した記録はそれぞれ詳報に載せる', () => {
+  const points = ['全レーンが16分で合格した。', '各レーンに画面録画と性能指標が残る。']
+  const text = formatStory({ ...story, analysis: { ...summary, summary: 'ExpoがQAを並列化した。', points } }, [aSite])
+  expect(text).toContain('【注目ポイント】\n・' + points.join('\n・'))
+  expect(text).toContain('AIの考察')
+})
+
+it('12月6日号の掲載内訳は件数順に並び、同数なら最初に掲載した順にする', () => {
+  const issue = ['daily', 'dev', 'dev', 'dev', 'dev', 'dev', 'dev', 'hn', 'dev', 'dev']
+    .map(site => ({ ...story, source: { ...item, site } }))
+  expect(formatContents(issue, sites)).toBe('掲載10件｜DEV Community 8件・daily.dev 1件・Hacker News 1件')
 })

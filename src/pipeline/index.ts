@@ -3,7 +3,7 @@ import type { Analysis, Candidate, Ledger, PageData, Site, Story } from '../type
 import type { Budget } from '../storage/budget'
 import type { Delivered } from '../storage/history'
 import { groupStories, keysFor } from '../deduplication'
-import { formatStory, splitMessage, trends } from '../discord'
+import { formatContents, formatStory, splitMessage, trends } from '../discord'
 import { allowed, fresh, jstDay, log } from '../utils/core'
 import { AccessError } from '../crawler/http'
 import { summaryContext } from '../ai'
@@ -133,12 +133,14 @@ export async function step(s: Services, job: Job) {
       break
     }
     case 'prepare': {
-      if ((await budget.read()).posts >= cfg.maxPosts) job.stories = []
+      const remaining = Math.max(0, cfg.maxPosts - (await budget.read()).posts)
+      job.stories = job.stories.slice(0, remaining)
       const story = job.stories[0]
       job.part = 0
       if (story) {
         story.research = await s.research(story)
         const header = !job.done.length ? '☀️ 本日の海外IT・AIニュース\n📅 ' + jstDay(job.time).replaceAll('-', '/') +
+          '\n' + formatContents(job.stories, s.sites) +
           '\n対象 ' + s.sites.filter(x => x.enabled).length + '媒体 ｜ 一覧取得成功 ' + job.ok.length + '媒体\n\n' : ''
         job.chunks = splitMessage(header + formatStory(story, s.sites))
         job.delivery = 'story'

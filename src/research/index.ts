@@ -6,6 +6,7 @@ import { Budget } from '../storage/budget'
 import type { Transport } from '../crawler/http'
 import { limitedText, log, normalize } from '../utils/core'
 import { researchPrompt } from '../ai/prompts'
+import { detailPoints } from '../discord/editorial'
 
 const result = z.object({
   status: z.literal('completed'),
@@ -17,7 +18,7 @@ const result = z.object({
 })
 const codes = new Set(['invalid_api_key', 'insufficient_quota', 'rate_limit_exceeded', 'model_not_found', 'billing_hard_limit_reached', 'server_error', 'invalid_request_error', 'billing_not_active'])
 export async function research(story: Story, cfg: Config, key: string | undefined, budget: Budget, http: Transport = fetch): Promise<Story['research']> {
-  if (!key?.trim() || !cfg.deep || !cfg.researchModel || !cfg.searches || cfg.output < 16 || !story.analysis || story.score < cfg.deepMin) return
+  if (!key?.trim() || !cfg.deep || !cfg.researchModel || !cfg.searches || cfg.output < 16 || story.score < cfg.deepMin || !detailPoints(story).length) return
   const estimated = Math.ceil(cfg.requestUsd * Math.max(1, cfg.searches, cfg.output / 700) * 1e6) / 1e6
   if (!await budget.reserveResearch(cfg.maxDeep, estimated, cfg.usd)) return
   let status = 0, reason = 'network_or_timeout'
