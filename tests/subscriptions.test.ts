@@ -205,6 +205,39 @@ it('既存Webhookと同じ全記事・分割断片・トレンドを各サーバ
   r.db.close()
 })
 
+it('最大3宛先を同時に送信し、全体制限が重なった場合は最も遅い解除時刻まで次の組を待たせる', async () => {
+  vi.useFakeTimers({toFake:['Date']}); vi.setSystemTime(now-1)
+  const r = registry()
+  for (const channel of ['11','22','33','44']) await r.change('1',channel)
+  vi.setSystemTime(now)
+  await r.publish({time:now,parts:['記事','トレンド']})
+  const started: string[] = []
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release=resolve })
+  vi.stubGlobal('fetch', async (url:string,init:RequestInit) => {
+    const channel = new URL(url).pathname.split('/')[4]
+    if (init.method !== 'POST') return Response.json({id:channel,channel_id:channel})
+    started.push(channel)
+    await gate
+    if (started.length <= 3 && channel !== '33') {
+      return Response.json({global:true,retry_after:channel==='11'?2:5},{status:429})
+    }
+    return Response.json({id:String(started.length),channel_id:channel})
+  })
+  const inFlight = r.alarm()
+  try {
+    await vi.waitFor(() => expect([...started].sort()).toEqual(['11','22','33']))
+  } finally { release(); await inFlight }
+  expect(started).toHaveLength(3)
+  const completed = Date.now()
+  expect(await r.state.storage.get('pauseUntil')).toBe(completed+5000)
+  r.restart(); vi.setSystemTime(completed+4999); await r.alarm()
+  expect(started).toHaveLength(3)
+  vi.setSystemTime(completed+5000); await r.alarm()
+  expect(started).toContain('44')
+  r.db.close()
+})
+
 it('一時障害は同じ投稿から再試行し、別の購読先の配信を続ける', async () => {
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now - 1)
   const r = registry()

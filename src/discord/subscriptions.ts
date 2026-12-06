@@ -6,6 +6,7 @@ import type { SharedEdition } from '../pipeline'
 import { incoming, subscriptionsEnabled, sealHook, hookEndpoint } from './registration'
 
 type Delivery = { hook: string; sealed: string; channel: string; issue: number; part: number; attempts: number; content: string; total: number }
+const parallelChannels = 3
 // 先に受け付けた号から配信し、再試行待ちのサーバーはほかの配信先を待たせない。
 const firstIssue = `NOT EXISTS
   (SELECT 1 FROM webhook_delivery older WHERE older.channel = d.channel AND older.issue < d.issue)`
@@ -121,20 +122,28 @@ export class DiscordSubscriptions {
       return
     }
     await this.storage.setAlarm(now + 60000)
-    for (let i = 0; i < 5; i++) {
-      const next = this.sql.exec<Delivery>(`SELECT s.hook, s.sealed, d.channel, d.issue, d.part, d.attempts,
+    for (let remaining = 5; remaining > 0;) {
+      const batch = this.sql.exec<Delivery>(`SELECT s.hook, s.sealed, d.channel, d.issue, d.part, d.attempts,
         CASE WHEN d.part >= 0 THEN json_extract(e.parts, '$[' || d.part || ']') ELSE '' END AS content, json_array_length(e.parts) AS total
         FROM webhook_delivery d JOIN webhook_subscription s USING (channel) JOIN edition e USING (issue)
         WHERE d.due <= ? AND ${firstIssue}
-        ORDER BY d.due, d.issue, d.channel LIMIT 1`, Date.now()).toArray()[0]
-      if (!next) break
-      if (await this.send(next)) return
+        ORDER BY d.due, d.issue, d.channel LIMIT ?`, Date.now(), Math.min(parallelChannels, remaining)).toArray()
+      if (!batch.length) break
+      // 各宛先には最古の未完了号が1行だけある。先行グループの受領と再試行時刻を確定してから次を選ぶ。
+      const pauses = await Promise.all(batch.map(item => this.send(item)))
+      const until = Math.max(...pauses)
+      if (until > 0) {
+        await this.storage.put('pauseUntil',until)
+        await this.storage.setAlarm(until)
+        return
+      }
+      remaining -= batch.length
     }
     const earliest = this.sql.exec<{ next: number | null }>('SELECT min(due) AS next FROM webhook_delivery d WHERE ' + firstIssue).one().next
     if (earliest !== null) await this.storage.setAlarm(Math.max(Date.now() + 100, earliest))
   }
 
-  // 全体の待機が必要なときは次の起床を設定して返す。
+  // 全体制限の解除時刻を返す。個別の遅延はその宛先の待ち行列に記録する。
   private async send(item: Delivery) {
     const { channel, issue, part } = item
     let status = 0
@@ -160,7 +169,7 @@ export class DiscordSubscriptions {
           await response.body?.cancel()
           this.sql.exec('UPDATE webhook_delivery SET part=0, attempts=0, due=? WHERE issue=? AND channel=? AND part=-1',Date.now()+100,issue,channel)
           console.warn(JSON.stringify({event:'morning_paper_rejected',status:response.status}))
-          return false
+          return 0
         }
       }
       response ??= await executeWebhook(url, item.content, fetch, 'AsaSift', morningAvatarUrl)
@@ -177,7 +186,7 @@ export class DiscordSubscriptions {
               part + 1, Date.now() + Math.max(100, Math.ceil(wait * 1000)), channel, issue)
           }
         })
-        return false
+        return 0
       }
       if (status === 429) {
         global = response.headers.get('X-RateLimit-Global') === 'true'
@@ -198,12 +207,8 @@ export class DiscordSubscriptions {
     } else {
       const due = Date.now() + retry
       this.sql.exec('UPDATE webhook_delivery SET attempts = attempts + 1, due = ? WHERE channel = ? AND issue = ?', due, channel, issue)
-      if (global) {
-        await this.storage.put('pauseUntil', due)
-        await this.storage.setAlarm(due)
-        return true
-      }
+      if (global) return due
     }
-    return false
+    return 0
   }
 }
