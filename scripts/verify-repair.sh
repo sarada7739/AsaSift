@@ -27,6 +27,15 @@ for stage in test all; do
     # テストファイルの読込失敗や環境異常だけで赤になったケースは除く。
     node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1]));if(!r.testResults.some(s=>s.name.endsWith("/"+process.argv[2])&&s.assertionResults?.some(a=>a.status==="failed")))process.exit(1)' "$dir/.repair-red.json" "$testfile"
   else
+    "${isolated[@]}" node --input-type=module -e "
+      import assert from 'node:assert/strict'
+      import {countMissingArticles} from './src/drill/missing-articles.ts'
+      assert.equal(countMissingArticles(['A','B','C'], ['A','C','C','X']),1)
+      assert.equal(countMissingArticles(['A','A','B'], []),2)
+      assert.equal(countMissingArticles([], ['X']),0)
+      assert.equal(countMissingArticles(['A'], ['A','A']),0)
+      console.log('独立した4ケースで未配信件数が一致しました')
+    "
     "${isolated[@]}" node_modules/.bin/vitest run "$testfile" --reporter=json --outputFile=.repair-green.json
     node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1]));if(!r.testResults.some(s=>s.name.endsWith("/"+process.argv[2])&&s.assertionResults?.some(a=>a.status==="passed")))process.exit(1)' "$dir/.repair-green.json" "$testfile"
     "${isolated[@]}" sh -ec 'npm test && npm run typecheck && npm run lint && npm run build'

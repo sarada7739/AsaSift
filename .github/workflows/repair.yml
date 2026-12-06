@@ -9,6 +9,7 @@ on:
       smoke: {type: boolean, default: false}
     secrets:
       alert_hook: {required: true}
+      drill_key: {required: true}
 permissions:
   contents: read
 concurrency:
@@ -17,40 +18,9 @@ concurrency:
 env:
   FINGERPRINT: ${{ inputs.fingerprint }}
 jobs:
-  probe:
-    if: inputs.probe && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions: {contents: read, id-token: write}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: {persist-credentials: false}
-      - run: node scripts/repair-agent.mjs probe
-  smoke:
-    if: inputs.probe && inputs.smoke && github.ref == 'refs/heads/main'
-    permissions: {contents: read}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: {persist-credentials: false}
-      - name: 模擬修正で回帰テストと全体検証を通す
-        env:
-          FINGERPRINT: '0123456789abcdef0123'
-          REPAIR_DIR: ${{ runner.temp }}/sample-proposal
-        run: |
-          mkdir -p "$REPAIR_DIR"
-          echo 'export const sampleResult = 0' > src/repair-sample.ts
-          git add src/repair-sample.ts
-          git -c user.name=fixture -c user.email=fixture@example.invalid commit -m fixture
-          node --input-type=module <<'JS'
-          import {writeFileSync} from 'node:fs'
-          writeFileSync(process.env.REPAIR_DIR+'/proposal.json',JSON.stringify({edits:[{path:'src/repair-sample.ts',before:' = 0',after:' = 1'}],
-            test:"import {expect,it} from 'vitest'\nimport {sampleResult} from '../src/repair-sample'\nit('修正結果を確認',()=>expect(sampleResult).toBe(1))\n"}))
-          JS
-          bash scripts/verify-repair.sh
   generate:
-    if: "!inputs.probe && github.ref == 'refs/heads/main' && vars.ASASIFT_REPAIR_ENABLED == 'true'"
-    permissions: {contents: read, pull-requests: read, id-token: write}
+    if: "!inputs.probe && github.ref == 'refs/heads/drill/sol-pr-20261206' && github.run_attempt == 1 && github.event_name == 'workflow_dispatch'"
+    permissions: {contents: read, pull-requests: read, actions: read}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -66,13 +36,15 @@ jobs:
           DAY: ${{ inputs.day }}
         run: |
           [[ "$FINGERPRINT" =~ ^[a-f0-9]{20}$ && "$DAY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+          runs=$(gh run list --workflow external-watch.yml --event workflow_dispatch --branch drill/sol-pr-20261206 --limit 2 --json databaseId --jq '.[].databaseId')
+          [[ "$runs" == "$GITHUB_RUN_ID" ]]
           open=$(gh pr list --state open --search "in:title $FINGERPRINT" --json headRefName --jq '.[].headRefName')
           if ! grep -q "^repair/$FINGERPRINT-" <<< "$open"; then echo 'eligible=true' >> "$GITHUB_OUTPUT"; fi
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         if: steps.eligible.outputs.eligible == 'true'
         id: prior
         with:
-          key: repair-attempt-v1-${{ inputs.day }}-${{ inputs.fingerprint }}
+          key: drill-repair-attempt-v1-${{ inputs.day }}-${{ inputs.fingerprint }}
           path: .repair-attempt
           lookup-only: true
       - id: start
@@ -83,15 +55,16 @@ jobs:
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         if: steps.start.outputs.started == 'true'
         with:
-          key: repair-attempt-v1-${{ inputs.day }}-${{ inputs.fingerprint }}
+          key: drill-repair-attempt-v1-${{ inputs.day }}-${{ inputs.fingerprint }}
           path: .repair-attempt
       - id: agent
         if: steps.start.outputs.started == 'true'
         env:
-          REPAIR_BUDGET: ${{ vars.ASASIFT_REPAIR_MAX_USD }}
+          REPAIR_BUDGET: '0.50'
+          DRILL_KEY: ${{ secrets.drill_key }}
           INCIDENT: ${{ inputs.incident }}
           REPAIR_DIR: ${{ runner.temp }}/repair
-        run: node scripts/repair-agent.mjs generate
+        run: node scripts/run-sol-drill.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always() && steps.start.outputs.started == 'true'
         with:
@@ -142,16 +115,17 @@ jobs:
         run: |
           [[ "$FINGERPRINT" =~ ^[a-f0-9]{20}$ ]]
           node scripts/repair-agent.mjs apply all
-          branch="repair/$FINGERPRINT-$GITHUB_RUN_ID"
+          branch="drill/sol-proposal-$GITHUB_RUN_ID"
           git switch -c "$branch"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- src "tests/repair-$FINGERPRINT.test.ts"
+          [[ "$(git diff --cached --name-only)" == "$(printf '%s\n' src/drill/missing-articles.ts "tests/repair-$FINGERPRINT.test.ts")" ]]
           git diff --cached --check
           git commit -m "Solによる修正案 $FINGERPRINT"
           git push origin "HEAD:refs/heads/$branch"
           node scripts/repair-report.mjs body > "$RUNNER_TEMP/repair-pr.md"
-          url=$(gh pr create --draft --base main --head "$branch" --title "朝刊の自動修正案 $FINGERPRINT" --body-file "$RUNNER_TEMP/repair-pr.md")
+          url=$(gh pr create --draft --base drill/sol-pr-20261206 --head "$branch" --title "【単発試験】Solによる未配信件数の修正 $FINGERPRINT" --body-file "$RUNNER_TEMP/repair-pr.md")
           echo "url=$url" >> "$GITHUB_OUTPUT"
   report:
     needs: [generate, verify, publish]
