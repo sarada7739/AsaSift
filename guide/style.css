@@ -30,10 +30,11 @@ a:hover { text-decoration-color: var(--color-accent); }
 .mast nav a:hover, .brand:hover { color: var(--color-focus); }
 
 .front-page {
+  --scene-height: min(100%, 66.6667vw);
   background-color: var(--color-paper);
   background-image: linear-gradient(to bottom, var(--scene-shade), transparent 22%, transparent 32%, var(--scene-mid) 67%, var(--color-paper)),
     linear-gradient(var(--scene-wash), var(--scene-wash)), url("./art/wall-street.webp");
-  background-size: cover, cover, 100% auto; background-position: center, center, center top; background-repeat: no-repeat;
+  background-size: 100% var(--scene-height), 100% var(--scene-height), 100% auto; background-position: center top; background-repeat: no-repeat;
 }
 .hero { display: grid; grid-template-columns: minmax(0,.96fr) minmax(0,1fr); align-items: end; gap: var(--gap-columns); min-height: clamp(35rem, 65.4vw, 50rem); padding-block: var(--cover-top) var(--cover-bottom); }
 .opening { padding-bottom: var(--space-2xs); }
@@ -76,6 +77,8 @@ a:hover { text-decoration-color: var(--color-accent); }
 .source { margin-top: var(--space-sm); border-bottom: 1px solid var(--sheet-rule); padding-bottom: var(--space-xs); }
 
 .desk-band { color: var(--color-ink); background-color: var(--color-paper-2); background-image: url("./art/news-desk.webp"), linear-gradient(120deg, var(--desk-shadow), var(--desk-light)), url("./art/ink.webp"); background-size: min(39%, 35rem) auto, cover, auto; background-repeat: no-repeat, no-repeat, repeat; background-position: left bottom, center, center; }
+.desk-band { position: relative; }
+.desk-band::before { content: ""; position: absolute; inset: 0 0 auto; height: clamp(5rem, 10vw, 10rem); background: linear-gradient(to bottom, var(--color-paper), transparent); pointer-events: none; }
 .chapter { display: grid; grid-template-columns: minmax(0,.55fr) minmax(0,1fr); gap: var(--space-xl); position: relative; min-height: clamp(24rem,43.8vw,34rem); padding-block: var(--chapter-top) var(--chapter-bottom); }
 .chapter::before { content: ""; position: absolute; top: 0; inset-inline: calc(var(--gutter) * .8); border-top: 2px solid var(--gold-rule); }
 .chapter-head { padding-bottom: clamp(8rem,17vw,13.5rem); }
@@ -134,7 +137,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: var(--space-md); 
 }
 @media (max-width: 47rem) {
   .hero { grid-template-columns: minmax(0,1fr); gap: var(--space-xl); padding-top: clamp(11rem,35vw,16rem); padding-bottom: var(--space-xl); }
-  .front-page { background-position: center top, center top, 12% top; background-size: 100% 33rem, 100% 32rem, auto 32rem; }
+  .front-page { --scene-height: 32rem; background-position: center top, center top, 12% top; background-size: 100% var(--scene-height), 100% var(--scene-height), auto var(--scene-height); }
   .opening h1 { font-size: clamp(4.4rem,14vw,6.5rem); }
   .sample { width: 100%; max-width: 36rem; justify-self: center; }
   .mast nav { gap: var(--space-md); }
