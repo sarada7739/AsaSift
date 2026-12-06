@@ -370,6 +370,54 @@ it('画像を生成できない号も原文と本文を配信し、見出しだ�
   expect(html).not.toContain('エンジニアへの影響')
 })
 
+it.each([false,true])('紙面の受領後は新しい宛先の画像より原文リンクを優先する（個別の待機あり=%s）', async delayed => {
+  vi.useFakeTimers({toFake:['Date']})
+  const r = registry(), channels = ['11','22','33','44','55','66','77','88','99']
+  vi.setSystemTime(now-1)
+  for (const channel of channels) await r.change('1',channel)
+  vi.setSystemTime(now)
+  const first = 'トップ記事　原文 <https://example.org/news>', later = '次の記事'
+  const form = new FormData()
+  form.set('edition',JSON.stringify({time:now,parts:[first,later],paperKey:'a'.repeat(64)}))
+  form.set('title','トップ記事')
+  form.set('png',new Blob(['png'],{type:'image/png'}),'paper.png')
+  expect((await r.request('edition',form)).status).toBe(202)
+  const posts: {channel:string; content:string; time:number}[] = []
+  vi.stubGlobal('fetch',async (raw:string,init:RequestInit) => {
+    const channel = new URL(raw).pathname.split('/')[4]
+    if (init.method !== 'POST') return Response.json({id:channel,channel_id:channel})
+    const content = init.body instanceof FormData ? 'PNG' : JSON.parse(String(init.body)).content
+    posts.push({channel,content,time:Date.now()})
+    const cooldown = delayed && channel==='11' && content==='PNG'
+    return Response.json({id:String(posts.length),channel_id:channel},{
+      headers:cooldown ? {'X-RateLimit-Remaining':'0','X-RateLimit-Reset-After':'2'} : {},
+    })
+  })
+  const group = (start:number) => posts.slice(start,start+3).map(p=>p.channel+'/'+p.content).sort()
+  try {
+    await r.alarm()
+    expect(group(0)).toEqual(['11/PNG','22/PNG','33/PNG'])
+    if (delayed) {
+      expect(group(3)).toEqual(['22/'+first,'33/'+first,'44/PNG'])
+    } else {
+      expect(group(3)).toEqual(['11/'+first,'22/'+first,'33/'+first])
+    }
+    r.restart()
+    for (let i=1;i<=7;i++) { vi.setSystemTime(now+i*500); await r.alarm() }
+    for (const channel of channels) {
+      expect(posts.filter(p=>p.channel===channel).map(p=>p.content)).toEqual(['PNG',first,later])
+    }
+    if (!delayed) {
+      for (const offset of [3,6]) {
+        const next = channels.slice(offset,offset+3)
+        expect(group(offset*2)).toEqual(next.map(c=>c+'/PNG'))
+        expect(group(offset*2+3)).toEqual(next.map(c=>c+'/'+first))
+      }
+    }
+    if (delayed) expect(posts.find(p=>p.channel==='11'&&p.content===first)?.time).toBeGreaterThanOrEqual(now+2000)
+  } finally { r.db.close() }
+})
+
 it('添付だけが拒まれても登録を保持し、続く記事本文を届ける',async()=>{
   vi.useFakeTimers({toFake:['Date']}); vi.setSystemTime(now-1)
   const r=registry()

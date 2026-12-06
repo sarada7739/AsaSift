@@ -122,12 +122,14 @@ export class DiscordSubscriptions {
       return
     }
     await this.storage.setAlarm(now + 60000)
-    for (let remaining = 5; remaining > 0;) {
+    // 3宛先分の紙面と最初の本文を、一度の起床で送れる枠を取る。
+    for (let remaining = parallelChannels * 2; remaining > 0;) {
       const batch = this.sql.exec<Delivery>(`SELECT s.hook, s.sealed, d.channel, d.issue, d.part, d.attempts,
         CASE WHEN d.part >= 0 THEN json_extract(e.parts, '$[' || d.part || ']') ELSE '' END AS content, json_array_length(e.parts) AS total
         FROM webhook_delivery d JOIN webhook_subscription s USING (channel) JOIN edition e USING (issue)
         WHERE d.due <= ? AND ${firstIssue}
-        ORDER BY d.due, d.issue, d.channel LIMIT ?`, Date.now(), Math.min(parallelChannels, remaining)).toArray()
+        ORDER BY (d.part = 0 AND EXISTS (SELECT 1 FROM edition_paper p WHERE p.issue = d.issue)) DESC,
+          d.due, d.issue, d.channel LIMIT ?`, Date.now(), Math.min(parallelChannels, remaining)).toArray()
       if (!batch.length) break
       // 各宛先には最古の未完了号が1行だけある。先行グループの受領と再試行時刻を確定してから次を選ぶ。
       const pauses = await Promise.all(batch.map(item => this.send(item)))
@@ -167,7 +169,7 @@ export class DiscordSubscriptions {
         // 添付権限やサイズの制約で画像だけが拒まれた場合も、その宛先の本文は届ける。
         if ([400,403,413].includes(response.status)) {
           await response.body?.cancel()
-          this.sql.exec('UPDATE webhook_delivery SET part=0, attempts=0, due=? WHERE issue=? AND channel=? AND part=-1',Date.now()+100,issue,channel)
+          this.sql.exec('UPDATE webhook_delivery SET part=0, attempts=0, due=? WHERE issue=? AND channel=? AND part=-1',Date.now(),issue,channel)
           console.warn(JSON.stringify({event:'morning_paper_rejected',status:response.status}))
           return 0
         }
@@ -182,8 +184,10 @@ export class DiscordSubscriptions {
           if (part + 1 === item.total) this.sql.exec('DELETE FROM webhook_delivery WHERE channel = ? AND issue = ?', channel, issue)
           else {
             const wait = response.headers.get('X-RateLimit-Remaining') === '0' ? Number(response.headers.get('X-RateLimit-Reset-After')) || 1 : 0
+            // 紙面を受領した宛先には、Discordの待機指定がなければ直後に原文リンクを送れる。
+            const delay = Math.max(part === -1 ? 0 : 100, Math.ceil(wait * 1000))
             this.sql.exec('UPDATE webhook_delivery SET part = ?, attempts = 0, due = ? WHERE channel = ? AND issue = ?',
-              part + 1, Date.now() + Math.max(100, Math.ceil(wait * 1000)), channel, issue)
+              part + 1, Date.now() + delay, channel, issue)
           }
         })
         return 0
