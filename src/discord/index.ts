@@ -86,7 +86,7 @@ export function webhookUrl(secret: string | undefined) {
 export async function postDiscord(secret: string | undefined, content: string, http: Transport = fetch) {
   const url = webhookUrl(secret)
   url.search = '?wait=true'
-  const response = await http(url.href, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+  const response = await http(url.href, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content, allowed_mentions: { parse: [] }, flags: 4 }) })
   if (!response.ok) { await response.body?.cancel(); throw new Error('Discord HTTP ' + response.status) }
@@ -101,7 +101,7 @@ export async function readDiscord(secret: string | undefined, id: string, http: 
   const url = webhookUrl(secret)
   url.pathname += '/messages/' + id
   url.search = ''
-  const res = await http(url.href, { redirect: 'error', signal: AbortSignal.timeout(8000) })
+  const res = await http(url.href, { redirect: 'manual', signal: AbortSignal.timeout(8000) })
   const data = JSON.parse(await limitedText(res, 100000))
   if (res.status === 404 && data.code === 10008) return null
   if (!res.ok || data.id !== id || typeof data.content !== 'string') throw new Error('投稿を確認できません')
