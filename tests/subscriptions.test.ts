@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
 import { handleRegistration, hookEndpoint } from '../src/discord/registration'
 import { DiscordSubscriptions } from '../src/discord/subscriptions'
+import { morningAvatarUrl, postDiscordMessage } from '../src/discord'
 import { newJob, type SharedEdition } from '../src/pipeline'
 import type { Bindings } from '../src/types'
 import { fixture, item, now, run } from './support'
@@ -99,13 +100,18 @@ it('既存Webhookと同じ全記事・分割断片・トレンドを各サーバ
     expect(url.endsWith('?wait=true')).toBe(true)
     expect(payload.allowed_mentions).toEqual({ parse: [] })
     expect(payload.username).toBe('AsaSift')
+    expect(payload.avatar_url).toBe(morningAvatarUrl)
     sent.set(channel, [...sent.get(channel) ?? [], payload.content])
     return Response.json({ id: '100', channel_id: channel })
   }))
   let shared: SharedEdition | undefined
   vi.setSystemTime(now)
-  const original = f.s.send
-  f.s.send = async content => ({ id: String(await original(content)), channel: '33' })
+  f.s.send = content => postDiscordMessage('https://discord.com/api/webhooks/1/demo', content, async (_, init) => {
+    const payload = JSON.parse(String(init?.body))
+    expect(payload.avatar_url).toBe(morningAvatarUrl)
+    f.sent.push(payload.content)
+    return Response.json({ id: String(f.sent.length), channel_id: '33' })
+  }, morningAvatarUrl)
   f.s.distribute = async edition => { shared = edition; expect((await r.publish(edition)).ok).toBe(true) }
   f.s.list = async site => site.id === 'aa' ? Array.from({ length: 10 }, (_, index) => ({
     ...item, title: '別々の発表' + index, url: site.listing + 'news/' + index, metadataOnly: true,

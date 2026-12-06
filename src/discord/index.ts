@@ -83,15 +83,17 @@ export function webhookUrl(secret: string | undefined) {
   if (url.origin !== 'https://discord.com' || url.username || url.password || !/^\/api\/(?:v\d+\/)?webhooks\/\d+\/[\w-]+$/.test(url.pathname)) throw new Error('Webhookの形式が不正です')
   return url
 }
-export function executeWebhook(secret: string | undefined, content: string, http: Transport = fetch, username?: string) {
+export const morningAvatarUrl = 'https://cdn.discordapp.com/app-icons/1579067821164466248/e056b2f4bb0192cb055743df29fb8c82.png?size=256'
+
+export function executeWebhook(secret: string | undefined, content: string, http: Transport = fetch, username?: string, avatarUrl?: string) {
   const url = webhookUrl(secret)
   url.search = '?wait=true'
   return http(url.href, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content, username, allowed_mentions: { parse: [] }, flags: 4 }) })
+    body: JSON.stringify({ content, username, avatar_url: avatarUrl, allowed_mentions: { parse: [] }, flags: 4 }) })
 }
-export async function postDiscordMessage(secret: string | undefined, content: string, http: Transport = fetch) {
-  const response = await executeWebhook(secret, content, http)
+export async function postDiscordMessage(secret: string | undefined, content: string, http: Transport = fetch, avatarUrl?: string) {
+  const response = await executeWebhook(secret, content, http, undefined, avatarUrl)
   if (!response.ok) { await response.body?.cancel(); throw new Error('Discord HTTP ' + response.status) }
   const ack = JSON.parse(await limitedText(response, 50000))
   if (typeof ack.id !== 'string' || !/^\d+$/.test(ack.id)) throw new Error('Discord受領確認なし')

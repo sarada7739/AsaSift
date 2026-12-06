@@ -1,5 +1,5 @@
 import { dayMs, limitedText } from '../utils/core'
-import { executeWebhook } from './index'
+import { executeWebhook, morningAvatarUrl } from './index'
 import type { Bindings } from '../types'
 import type { SharedEdition } from '../pipeline'
 import { incoming, subscriptionsEnabled, sealHook, hookEndpoint } from './registration'
@@ -101,7 +101,7 @@ export class DiscordSubscriptions {
           if (meta.channel_id !== channel || meta.id !== item.hook) response = new Response(null, { status: 404 })
         }
       }
-      response ??= await executeWebhook(url, item.content, fetch, 'AsaSift')
+      response ??= await executeWebhook(url, item.content, fetch, 'AsaSift', morningAvatarUrl)
       status = response.status
       if (response.ok) {
         const ack = JSON.parse(await limitedText(response, 50000))

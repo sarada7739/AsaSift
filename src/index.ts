@@ -4,7 +4,7 @@ import { Analyst } from './ai'
 import { RenderSession } from './crawler/browser'
 import { Crawler } from './crawler'
 import { unavailable } from './crawler/community'
-import { postDiscordMessage, readDiscord } from './discord'
+import { morningAvatarUrl, postDiscordMessage, readDiscord } from './discord'
 import { handleRegistration, subscriptions, subscriptionsEnabled } from './discord/registration'
 export { DiscordSubscriptions } from './discord/subscriptions'
 import { research } from './research'
@@ -99,7 +99,7 @@ export class NewsCoordinator {
       rank: cs => analyst.rank(cs), analyze: (c,p) => analyst.summarize(c,p),
       research: story => research(story, cfg, env.OPENAI_API_KEY, budget),
       trend: stories => analyst.trend(stories),
-      send: text => postDiscordMessage(env.DISCORD_WEBHOOK_URL, text),
+      send: text => postDiscordMessage(env.DISCORD_WEBHOOK_URL, text, fetch, morningAvatarUrl),
       ...(env.LOCAL_DEMO !== 'true' && subscriptionsEnabled(env) ? { distribute: async (edition) => {
         const response = await subscriptions(env).fetch('https://internal.invalid/edition', { method: 'POST', body: JSON.stringify(edition) })
         if (!response.ok) throw new Error('購読先への朝刊配信を予約できません')
