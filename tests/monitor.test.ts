@@ -29,6 +29,15 @@ it('対象0件と全媒体失敗・未起動・途中停止・待機を区別す
   expect((await inspect({state:'stopped'},read,false)).issues[0]).toContain('停止')
   expect(read).not.toHaveBeenCalled()
 })
+it('訂正後も元の掲載計画を照合し、実投稿は承認された訂正文との不一致を検出する',async()=>{
+  const f=fixture();await run(f.s)
+  const audit=(await f.ledger.get<Audit>('morningAudit'))!
+  const corrected='訂正後の原文 <https://example.org/corrected>'
+  audit.parts[0].original=f.sent[0];audit.parts[0].digest=await hash(corrected)
+  const view=snapshot(jstDay(now),undefined,audit)
+  expect(await inspect(view,async id=>id==='1'?corrected:f.sent[1],true)).toEqual({issues:[]})
+  expect((await inspect(view,async id=>id==='1'?'別の文章':f.sent[1],true)).issues.join('')).toContain('実投稿が不一致')
+})
 it('読み戻しの通信障害を削除として扱わず、再確認後に通知する', async () => {
   const f = fixture()
   await run(f.s)

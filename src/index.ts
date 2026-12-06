@@ -7,6 +7,7 @@ import { unavailable } from './crawler/community'
 import { morningAvatarUrl, postDiscordMessage, readDiscord } from './discord'
 import { handleRegistration, subscriptions, subscriptionsEnabled } from './discord/registration'
 export { DiscordSubscriptions } from './discord/subscriptions'
+export { EditionOperations } from './discord/edition-admin'
 import { research } from './research'
 import { Budget } from './storage/budget'
 import { Delivered } from './storage/history'
@@ -17,6 +18,7 @@ import { hash, jstDay, log } from './utils/core'
 import { snapshot, type Audit } from './monitor/audit'
 import { reserveRepair } from './monitor/repair-access'
 import { PaperCache } from './discord/paper-cache'
+import type { EditionStats } from './discord/edition-records'
 
 type Env = Bindings & { LOCAL_DEMO?: string }
 class SqlLedger implements Ledger {
@@ -53,7 +55,12 @@ export class NewsCoordinator {
       // 前日のジョブが停止したままでも、当日の配信開始を妨げる。
       const stopped = job ? job.failures >= 3 || fatal === job.time : !!fatal && jstDay(fatal) === day && (!complete || fatal > complete)
       const state = stopped ? 'failed' : active ? 'running' : complete && jstDay(complete) === day ? 'done' : 'missing'
-      return Response.json({ state, ...(stopped && job ? {phase:job.phase,failures:job.failures} : {}) })
+      let delivery: EditionStats|null=null
+      if (day && subscriptionsEnabled(this.env)) {
+        const stats=await subscriptions(this.env).fetch('https://internal.invalid/stats?day='+encodeURIComponent(day))
+        if (stats.ok) delivery=await stats.json<EditionStats|null>()
+      }
+      return Response.json({ state, delivery, ...(stopped && job ? {phase:job.phase,failures:job.failures} : {}) })
     }
     if (request.method === 'GET' && url.pathname === '/audit') {
       const day = url.searchParams.get('day') ?? ''
@@ -64,12 +71,18 @@ export class NewsCoordinator {
       if (audit?.subscriptionChannel && result.state === 'finished' && audit.parts.length) {
         const receipts = await subscriptions(this.env).fetch('https://internal.invalid/receipts?issue=' + audit.time + '&channel=' + audit.subscriptionChannel)
         if (!receipts.ok) return new Response(null,{status:503})
-        const { parts, pending } = await receipts.json<{parts:{part:number;message:string | null}[];pending:boolean}>()
-        for (const row of parts) if (row.message && audit.parts[row.part]) audit.parts[row.part].id = row.message
+        const { parts, pending, delivery } = await receipts.json<{parts:{part:number;message:string|null;digest?:string;original?:string}[];pending:boolean;delivery?:EditionStats}>()
+        for (const row of parts) {
+          const planned=audit.parts[row.part]
+          if (!row.message || !planned) continue
+          planned.id=row.message
+          if (row.digest && typeof row.original==='string') {planned.digest=row.digest; planned.original=row.original}
+        }
         // 画像投稿の本文は空。従来の本文の番号を照合してから、監視対象の先頭に画像を加える。
         const cover = parts.find(row => row.part === -1)
         if (cover) audit.parts.unshift({article:0,digest:await hash(''),id:cover.message ?? undefined})
-        if (pending) result.state = 'running'
+        if (delivery) result.delivery=delivery
+        if (pending || (delivery && delivery.pending+delivery.retrying>0)) result.state = 'running'
       }
       return Response.json(result)
     }

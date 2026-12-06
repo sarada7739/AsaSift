@@ -87,15 +87,18 @@ export function webhookUrl(secret: string | undefined) {
 }
 export const morningAvatarUrl = 'https://cdn.discordapp.com/app-icons/1579067821164466248/e056b2f4bb0192cb055743df29fb8c82.png?size=256'
 
-export function executePaper(secret: string | undefined, paper: PaperImage, http: Transport = fetch) {
+export function executePaper(secret: string | undefined, paper: PaperImage, http: Transport = fetch, message?: string) {
   const url = webhookUrl(secret)
-  url.search = '?wait=true'
+  if (message) {
+    if (!/^\d{1,22}$/.test(message)) throw new Error('紙面の投稿IDが不正です')
+    url.pathname += '/messages/' + message
+  } else url.search = '?wait=true'
   const filename = 'asasift-' + paper.date + '.png'
   const form = new FormData()
-  form.set('payload_json', JSON.stringify({ username:'AsaSift', avatar_url:morningAvatarUrl, allowed_mentions:{parse:[]},
+  form.set('payload_json', JSON.stringify({ ...(message ? {} : {username:'AsaSift',avatar_url:morningAvatarUrl}), allowed_mentions:{parse:[]},
     attachments:[{id:0,filename,description:('AsaSift 朝刊　'+paper.date+'　'+paper.title).slice(0,1000)}] }))
   form.set('files[0]',new Blob([paper.png],{type:'image/png'}),filename)
-  return http(url.href,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(15000),body:form})
+  return http(url.href,{method:message ? 'PATCH' : 'POST',redirect:'manual',signal:AbortSignal.timeout(15000),body:form})
 }
 
 export function executeWebhook(secret: string | undefined, content: string, http: Transport = fetch, username?: string, avatarUrl?: string) {

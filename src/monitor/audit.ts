@@ -2,6 +2,7 @@ import type { Site, Story } from '../types'
 import type { Job } from '../pipeline'
 import { hash } from '../utils/core'
 import { readableAmounts } from '../discord/editorial'
+import type { EditionStats } from '../discord/edition-records'
 
 export interface ArticlePlan {
   title: string
@@ -16,11 +17,12 @@ export interface Audit {
   subscriptionChannel?: string
   sites: number
   plan: ArticlePlan[]
-  parts: { article: number; digest: string; id?: string }[]
+  parts: { article: number; digest: string; id?: string; original?:string }[]
 }
 export interface Snapshot {
   state: 'missing' | 'running' | 'stopped' | 'finished'
   audit?: Audit
+  delivery?: EditionStats
 }
 export function planArticle(story: Story, sites: Site[]): ArticlePlan {
   const source = story.source

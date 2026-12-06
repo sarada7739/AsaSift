@@ -29,7 +29,7 @@ export interface Services {
   now(): number
 }
 type Ranked = { item: Candidate; score: number }
-export interface SharedEdition { time: number; parts: string[]; primary?: string; auditChannel?: string; paperKey?: string }
+export interface SharedEdition { time: number; parts: string[]; articles?: number[]; primary?: string; auditChannel?: string; paperKey?: string }
 export interface Job {
   audit?: Audit
   shared?: SharedEdition
@@ -224,6 +224,7 @@ export async function step(s: Services, job: Job) {
     }
     case 'finish': {
       if (!job.queued && job.shared?.parts.length && s.distribute) {
+        if (job.audit?.parts.length === job.shared.parts.length) job.shared.articles = job.audit.parts.map(p => p.article)
         await s.distribute(job.shared)
         if (job.subscriptionChannel) {
           // 予約の応答を失っても同じ号を再受付できる。予約成功後に日次枠と既配信履歴を確定する。

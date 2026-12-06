@@ -68,7 +68,28 @@ flowchart TD
 
 購読先には最大3チャンネルずつ並列に送ります。紙面が届いたチャンネルでは、原文リンクを含む最初のテキスト投稿を優先します。Discordが個別に待機を求めたときは、その宛先の再開時刻までほかのチャンネルへの配信を進めます。
 
-紙面は朝のブラウザ利用枠のうち最大20秒で1号につき1枚生成し、各購読先と再試行で同じPNGを使います。生成できない場合や添付権限がない場合も本文を届けます。各チャンネルには専用の購読Webhookから配信し、受領済みの続きから最大7日間再試行します。Discordの受理直後に応答を失うと、その投稿が重複することがあります。8時の監視は指定チャンネルの受領IDで紙面の添付と本文を照合します。
+紙面は朝のブラウザ利用枠のうち最大20秒で1号につき1枚生成し、購読先と再試行で共有します。生成できない場合や添付権限がない場合も本文を届けます。翌朝7時になったら、何も受領されていない古い号はその宛先で打ち切ります。紙面だけ届いていれば原文リンク付きのトップ記事を、記事の分割送信が始まっていればその記事の末尾までを届けて、次の号に進みます。再試行と履歴保持の上限は号ごとに7日です。Discordの受理直後に応答を失うと、その投稿が重複することがあります。
+
+### 配信状況と訂正（運営者向け）
+
+AsaSiftのCloudflareアカウントでWranglerにログインした端末から実行します。管理コマンドは同一アカウントの名前付きService Bindingで朝刊Workerに接続します。読者向けの購読URLからは実行できません。[CloudflareのService Binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/rpc/)
+
+```sh
+npm run edition -- status 2026-12-07
+```
+
+号の配信対象数（`targeted`）、全投稿完了（`completed`）、配信待ち（`pending`）、再試行中（`retrying`）、古い号の打ち切り（`skipped`）、登録失効など（`unavailable`）を返します。`linkP95Ms` は対象の95%が原文リンクを受領するまでの、朝7時からの経過ミリ秒です。95%に達する前は `null` です。`paperToLinkP95Ms` は紙面とリンクを両方受領した `paired` 件で測った待ち時間の95パーセンタイルです。8時の監視では全体の配信待ちも確認し、指定チャンネルでは引き続き実投稿を読み戻します。
+
+訂正するには、`status` の `posts` で日付・投稿番号・元の内容を確認します。先頭画像は `paper`、本文は0からの番号です。本文1投稿分はUTF-8のテキストファイル、画像は訂正済みのPNGと代替テキスト用の見出しを用意します。
+
+```sh
+npm run edition -- preview 2026-12-07 0 corrected.txt
+npm run edition -- apply 2026-12-07 0 corrected.txt --confirm "previewで表示された確認値"
+npm run edition -- preview 2026-12-07 paper corrected.png --title "訂正後の見出し"
+npm run edition -- apply 2026-12-07 paper corrected.png --title "訂正後の見出し" --confirm "previewで表示された確認値"
+```
+
+`preview` で変更内容と既に受領した宛先数を確認し、`apply` で指定の投稿だけを訂正します。未配信先には最初から訂正版が届きます。`status` の `corrections` で反映済みと編集不能の件数を確認できます。本文と紙面の両方を直す場合はそれぞれ指定してください。対象は全宛先の受領記録を開始した後の号で、号の時刻から7日以内です。削除済みの投稿は作り直しません。訂正はDiscord上の元投稿を編集するため、既に端末に保存されたPNGは更新されません。
 
 ## 初期設定の取得範囲
 
@@ -162,7 +183,7 @@ flowchart TD
 
 GitHub Actions の「朝刊の外部監視」は、Cloudflareの外から、毎朝8:15（日本時間）を基準に結果の記録時刻を確認します。配信または監視が再試行を使い切った場合、期限超過、監視結果の照会不能も同じ非公開チャンネルに通知します。異常結果も記録済みなら結果ありと扱います。朝7〜8時台は約10分間隔、それ以外は毎時15分に再点検します。GitHubの混雑で通知時刻が遅れることがあります。同日中に受領済みの異常種別をActionsキャッシュに保存します。手動実行は通知を送らない本番接続確認です。
 
-監視WorkerのSecret `STATUS_READ_TOKEN` とGitHub Actions Secret `ASASIFT_STATUS_READ_TOKEN` には同じ専用の読み取りキーを登録します。GitHubの `ASASIFT_ALERT_WEBHOOK` は管理チャンネルのWebhook、リポジトリ変数 `ASASIFT_STATUS_URL` は監視WorkerのHTTPSの `/health`、`ASASIFT_WATCH_FROM` は監視を開始する朝刊の日付です。照会にはBearer認証が必要です。返す情報は当日・前日の実行状態と結果の記録時刻に限ります。
+監視WorkerのSecret `STATUS_READ_TOKEN` とGitHub Actions Secret `ASASIFT_STATUS_READ_TOKEN` には同じ専用の読み取りキーを登録します。GitHubの `ASASIFT_ALERT_WEBHOOK` は管理チャンネルのWebhook、リポジトリ変数 `ASASIFT_STATUS_URL` は監視WorkerのHTTPSの `/health`、`ASASIFT_WATCH_FROM` は監視を開始する朝刊の日付です。照会にはBearer認証が必要です。当日・前日の実行状態と結果の記録時刻に加え、news.delivery に号の集計値を返します。チャンネルIDや記事本文は含みません。
 
 ### 自動修正の費用と停止方法
 

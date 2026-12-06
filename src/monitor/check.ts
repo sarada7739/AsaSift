@@ -40,6 +40,9 @@ export async function inspect(issue: Snapshot, read: Read, final: boolean): Prom
   if (issue.state === 'missing') return { issues: ['朝7時の配信開始記録がありません。'] }
   if (issue.state === 'running' && !final) return { issues, retry: true }
   if (issue.state === 'running') issues.push('8:10の再確認でも処理が完了していません。')
+  if (final && issue.delivery && issue.delivery.pending + issue.delivery.retrying > 0) {
+    issues.push('購読先'+issue.delivery.targeted+'件中、配信待ち'+issue.delivery.pending+'件、再試行中'+issue.delivery.retrying+'件です。')
+  }
   if (issue.state === 'stopped') issues.push('配信処理が途中で停止しました。')
   const a = issue.audit
   if (!a) return { issues: issues.length ? issues : ['配信予定の記録を確認できません。'] }
@@ -73,7 +76,8 @@ export async function inspect(issue: Snapshot, read: Read, final: boolean): Prom
       }
       if (content === null) { issues.push(label + '：Discord上に見当たりません'); continue }
       if (await hash(content) !== part.digest) issues.push(label + '：送信予定文と実投稿が不一致')
-      contents.push(content)
+      // 訂正済みの本文は上で承認済みハッシュと照合する。収集時の出典・見出し計画は当初の本文に対して検査する。
+      contents.push(part.original ?? content)
     }
     if (contents.length !== parts.length || index < 0) continue
     const text = contents.join('\n')
