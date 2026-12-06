@@ -8,6 +8,7 @@ import { allowed, fresh, jstDay, log } from '../utils/core'
 import { AccessError } from '../crawler/http'
 import { summaryContext } from '../ai'
 import { planArticle, planParts, type Audit } from '../monitor/audit'
+import { topPaper, type Paper } from '../discord/paper'
 
 export interface Services {
   sites: Site[]
@@ -22,12 +23,13 @@ export interface Services {
   research(story: Story): Promise<Story['research']>
   trend(stories: Story[]): Promise<string | undefined>
   send(message: string): Promise<string | { id: string; channel?: string }>
+  preparePaper?(paper: Paper, time: number, primary: boolean): Promise<string | undefined>
   subscriptionChannel?: string
   distribute?(edition: SharedEdition): Promise<void>
   now(): number
 }
 type Ranked = { item: Candidate; score: number }
-export interface SharedEdition { time: number; parts: string[]; primary?: string; auditChannel?: string }
+export interface SharedEdition { time: number; parts: string[]; primary?: string; auditChannel?: string; paperKey?: string }
 export interface Job {
   audit?: Audit
   shared?: SharedEdition
@@ -165,7 +167,16 @@ export async function step(s: Services, job: Job) {
         const header = !job.done.length ? '☀️ 本日の海外IT・AIニュース\n📅 ' + jstDay(job.time).replaceAll('-', '/') +
           '\n' + formatContents(job.stories, s.sites) +
           '\n対象 ' + s.sites.filter(x => x.enabled).length + '媒体 ｜ 一覧取得成功 ' + job.ok.length + '媒体\n\n' : ''
-        job.chunks = splitMessage(header + formatStory(story, s.sites))
+        let lead = ''
+        if (!job.done.length && s.preparePaper && new Date(job.time + 9 * 3600000).toISOString().slice(11,16) === '07:00') {
+          const paper = topPaper(story,s.sites,job.time)
+          const key = await s.preparePaper(paper, job.time, !job.subscriptionChannel)
+          if (job.shared) job.shared.paperKey = key
+          const original = story.source.linkedUrl || story.source.originalUrl
+          const label = !original && story.source.linkedKey ? '掲載元の投稿' : '原文'
+          lead = label + ' <' + (original || story.source.url) + '>\n\n'
+        }
+        job.chunks = splitMessage(header + lead + formatStory(story, s.sites, !!lead))
         await planParts(job.audit, job.done.length, job.chunks)
         job.delivery = 'story'
         job.phase = 'send'

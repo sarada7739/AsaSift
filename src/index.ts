@@ -13,9 +13,10 @@ import { Delivered } from './storage/history'
 import { newJob, step, type Job, type Services } from './pipeline'
 import { localServices } from './pipeline/local'
 import type { Bindings, Ledger } from './types'
-import { jstDay, log } from './utils/core'
+import { hash, jstDay, log } from './utils/core'
 import { snapshot, type Audit } from './monitor/audit'
 import { reserveRepair } from './monitor/repair-access'
+import { PaperCache } from './discord/paper-cache'
 
 type Env = Bindings & { LOCAL_DEMO?: string }
 class SqlLedger implements Ledger {
@@ -65,6 +66,9 @@ export class NewsCoordinator {
         if (!receipts.ok) return new Response(null,{status:503})
         const { parts, pending } = await receipts.json<{parts:{part:number;message:string | null}[];pending:boolean}>()
         for (const row of parts) if (row.message && audit.parts[row.part]) audit.parts[row.part].id = row.message
+        // 画像投稿の本文は空。従来の本文の番号を照合してから、監視対象の先頭に画像を加える。
+        const cover = parts.find(row => row.part === -1)
+        if (cover) audit.parts.unshift({article:0,digest:await hash(''),id:cover.message ?? undefined})
         if (pending) result.state = 'running'
       }
       return Response.json(result)
@@ -102,11 +106,12 @@ export class NewsCoordinator {
   private async advance() {
     const storage = this.ctx.storage, ledger = this.ledger, env = this.env
     const cfg = config(env), budget = new Budget(ledger), history = new Delivered(ledger, env.NEWS_KV, cfg.ttl)
-    const renderer = new RenderSession(env.BROWSER, cfg, budget, ledger)
-    const crawler = new Crawler(ledger, renderer, fetch, env), analyst = new Analyst(env.AI, cfg, budget, env.OPENAI_API_KEY)
     let job = await ledger.get<Job>('job')
     const time = await ledger.get<number>('latest') ?? 0
     if (!job && time <= (await ledger.get<number>('lastFinished') ?? 0)) return
+    const morning = new Date(job?.time ?? time).toISOString().slice(11,16) === '22:00'
+    const renderer = new RenderSession(env.BROWSER, cfg, budget, ledger, morning ? Math.min(20,cfg.browserSeconds) : 0)
+    const crawler = new Crawler(ledger, renderer, fetch, env), analyst = new Analyst(env.AI, cfg, budget, env.OPENAI_API_KEY)
     const configured = sites.map(site => ({ ...site, policy: unavailable(site, env) }))
     let s: Services = { sites: configured, cfg, budget, history, ledger, now: Date.now,
       list: site => crawler.list(site), page: (site, c) => crawler.page(site, c),
@@ -114,8 +119,17 @@ export class NewsCoordinator {
       research: story => research(story, cfg, env.OPENAI_API_KEY, budget),
       trend: stories => analyst.trend(stories),
       send: text => postDiscordMessage(env.DISCORD_WEBHOOK_URL, text, fetch, morningAvatarUrl),
+      preparePaper: (data,issue,primary) => new PaperCache(storage.sql).prepare(data,issue,p => renderer.newspaper(p),primary ? env.DISCORD_WEBHOOK_URL : undefined),
       ...(env.LOCAL_DEMO !== 'true' && subscriptionsEnabled(env) ? { distribute: async (edition) => {
-        const response = await subscriptions(env).fetch('https://internal.invalid/edition', { method: 'POST', body: JSON.stringify(edition) })
+        let body: string | FormData = JSON.stringify(edition)
+        if (edition.paperKey) {
+          const image = new PaperCache(storage.sql).image(edition.paperKey), form = new FormData()
+          form.set('edition',body)
+          form.set('title',image.title)
+          form.set('png',new Blob([image.png],{type:'image/png'}),'paper.png')
+          body = form
+        }
+        const response = await subscriptions(env).fetch('https://internal.invalid/edition', { method: 'POST', body })
         if (!response.ok) throw new Error('購読先への朝刊配信を予約できません')
       }, subscriptionChannel: env.SUBSCRIPTION_AUDIT_CHANNEL_ID } : {}),
     }

@@ -5,6 +5,7 @@ import { Budget } from '../storage/budget'
 import { allowed, deadline, log } from '../utils/core'
 import { SiteAccess } from './http'
 import { restricted } from '../extractor'
+import { paperHtml, maxPaperBytes, type Paper } from '../discord/paper'
 
 // セッションのネットワークを閉じ、取得済み文書と検査済みの同一媒体スクリプトだけを提供する。
 export class RenderSession {
@@ -12,14 +13,19 @@ export class RenderSession {
   private end = 0
   private exhausted = false
   private timer?: ReturnType<typeof setTimeout>
-  constructor(private binding: Fetcher, private cfg: Config, private budget: Budget, private ledger: Ledger) {}
-  private async open() {
+  constructor(private binding: Fetcher, private cfg: Config, private budget: Budget, private ledger: Ledger, private paperReserve = 0) {}
+  private async open(waitForSlot = false) {
     if (this.browser) return this.browser
     if (this.exhausted || !this.binding || (await this.budget.read()).browserStopped) return
     const last = await this.ledger.get<number>('browserStart') || 0
-    if (Date.now() - last < 20000) return
-    const seconds = Math.min(40, this.cfg.browserSeconds - (await this.budget.read()).browser)
-    if (seconds < 8 || !await this.budget.reserve('browser', seconds, this.cfg.browserSeconds)) return
+    const wait = last + 20000 - Date.now()
+    if (wait > 0) {
+      if (!waitForSlot || wait > 20000) return
+      await new Promise(resolve => setTimeout(resolve,wait + 1))
+    }
+    const limit = waitForSlot ? this.cfg.browserSeconds : this.cfg.browserSeconds - this.paperReserve
+    const seconds = Math.min(waitForSlot ? 20 : 40, limit - (await this.budget.read()).browser)
+    if (seconds < 8 || !await this.budget.reserve('browser', seconds, limit)) return
     await this.ledger.put({ browserStart: Date.now() })
     this.end = Date.now() + seconds * 1000
     const launch = puppeteer.launch(this.binding, { guardrails: { allowedDomains: [] } })
@@ -28,6 +34,23 @@ export class RenderSession {
     this.browser = await deadline(launch, Math.min(10000, seconds * 1000))
     this.timer = setTimeout(() => { void this.close() }, Math.max(1, this.end - Date.now()))
     return this.browser
+  }
+  async newspaper(paper: Paper): Promise<ArrayBuffer | undefined> {
+    try {
+      const browser = await this.open(true)
+      if (!browser) return
+      const draw = async () => {
+        const page = await browser.newPage()
+        try {
+          await page.setViewport({width:360,height:760,deviceScaleFactor:2})
+          await page.setContent(paperHtml(paper), {waitUntil:'load'})
+          const height = await page.evaluate(() => Math.ceil(document.body.getBoundingClientRect().height))
+          const png = await page.screenshot({type:'png',clip:{x:0,y:0,width:360,height}})
+          if (png.length <= maxPaperBytes) return Uint8Array.from(png).buffer
+        } finally { await page.close().catch(() => {}) }
+      }
+      return await deadline(draw(),Math.max(1,this.end-Date.now()))
+    } catch { return undefined }
   }
   async render(pageData: { text: string; url: string }, access: SiteAccess) {
     try {

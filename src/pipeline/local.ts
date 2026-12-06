@@ -9,7 +9,7 @@ export function localServices(base: Services, time: number): Services {
   const summary: Analysis = { titleJa: '架空の開発ツールがテストを並列化', summary: 'ローカル検証用の架空ニュースです。',
     score: 84, category: '開発ツール', points: ['独立したテストを並行実行します。'], impact: '開発時の待ち時間を短縮できる可能性があります。',
     outlook: '実運用での計測が次の課題です。', event: 'example runner parallel test release' }
-  return { ...base, sites: [site],
+  return { ...base, sites: [site], preparePaper: undefined,
     list: async () => extractListing('<article><h2><a href="/news/test-runner">Example test runner</a></h2><time datetime="' + date + '"></time></article>', site),
     page: async (_, c) => extractPage('<article><p>' + 'A fictional developer tool can run independent tests at the same time. '.repeat(3) + '</p></article>', site, c.url),
     rank: async batch => batch.map((_, id) => ({ id, score: 84 })), analyze: async () => summary,

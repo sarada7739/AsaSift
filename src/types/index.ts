@@ -26,6 +26,8 @@ export interface Candidate {
   dayOnly: boolean
   // 集約媒体では投稿ページと原典を区別する。リンク先の取得には別途、媒体の許可リストを適用する。
   linkedUrl?: string
+  // 公式フィードから受け取った読者向けのリンク。クロールには使わない。
+  originalUrl?: string
   linkedKey?: string
   dateKind?: 'submitted'
   nativeId?: string

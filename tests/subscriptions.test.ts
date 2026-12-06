@@ -10,6 +10,8 @@ import worker, { NewsCoordinator } from '../src'
 import type { Audit, Snapshot } from '../src/monitor/audit'
 import { inspect } from '../src/monitor/check'
 import { jstDay } from '../src/utils/core'
+import { PaperCache } from '../src/discord/paper-cache'
+import { topPaper, paperHtml } from '../src/discord/paper'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
@@ -19,7 +21,7 @@ function registry() {
   const state = { storage: {
     sql: { exec(query: string, ...args: SQLInputValue[]) {
       if (query.includes('CREATE TABLE')) { db.exec(query); return }
-      const rows = db.prepare(query).all(...args)
+      const rows = db.prepare(query).all(...args.map(v => v instanceof ArrayBuffer ? new Uint8Array(v) : v))
       return { toArray: () => rows, one: () => rows[0] }
     } },
     setAlarm: vi.fn(), get: (key: string) => values.get(key), put: (key: string, value: unknown) => values.set(key, value),
@@ -30,7 +32,7 @@ function registry() {
     },
   } } as unknown as DurableObjectState
   const request = (path: string, data: unknown) => target.fetch(new Request('https://internal.invalid/' + path, {
-    method: 'POST', body: JSON.stringify(data),
+    method: 'POST', body: data instanceof FormData ? data : JSON.stringify(data),
   }))
   const stub = { fetch: (url: string, init: RequestInit) => target.fetch(new Request(url, init)) }
   const env = { COMMUNITY_AUDIENCE: 'public', DISCORD_APPLICATION_ID: '123', DISCORD_CLIENT_SECRET: 'local-client',
@@ -276,4 +278,82 @@ it('空の号・私用から再開した号・朝刊以外は購読先に予約�
   const manual = fixture()
   manual.s.distribute = distribute; await run(manual.s, now + 3600000)
   expect(distribute).not.toHaveBeenCalled()
+})
+
+it('10記事を2宛先に送り、画像だけを各1通目、トップの原文を各2通目に置く。再起動・再受付で再生成しない', async () => {
+  vi.useFakeTimers({toFake:['Date']}); vi.setSystemTime(now-1)
+  const r=registry(), f=fixture(), cache=new PaperCache(r.state.storage.sql)
+  await r.change('1','11'); await r.change('2','22'); vi.setSystemTime(now)
+  const original='https://publisher.example/article', long='非常に長い日本語の見出し'.repeat(15)
+  f.s.list=async site=>site.id==='aa'?Array.from({length:10},(_,i)=>({...item,metadataOnly:true,
+    title:i?'記事'+i:long,url:site.listing+'news/'+i,originalUrl:original+i})): []
+  f.s.analyze=async()=>undefined
+  f.s.subscriptionChannel='11'
+  const draw=vi.fn(async()=>Uint8Array.of(137,80,78,71,13,10,26,10).buffer)
+  f.s.preparePaper=(p,issue)=>cache.prepare(p,issue,draw)
+  let replay: FormData
+  f.s.distribute=async edition=>{
+    const img=cache.image(edition.paperKey!)
+    replay=new FormData(); replay.set('edition',JSON.stringify(edition)); replay.set('title',img.title)
+    replay.set('png',new Blob([img.png],{type:'image/png'}),'paper.png')
+    expect((await r.request('edition',replay)).status).toBe(202)
+  }
+  await run(f.s)
+  const sent=new Map<string,string[]>(); let limited=true
+  vi.stubGlobal('fetch',async (raw:string,init:RequestInit)=>{
+    const channel=new URL(raw).pathname.split('/')[4]
+    if (init.method!=='POST') return Response.json({id:channel,channel_id:channel})
+    const messages=sent.get(channel)??[]
+    if (init.body instanceof FormData) {
+      const meta=JSON.parse(String(init.body.get('payload_json')))
+      expect(meta.content).toBeUndefined(); expect(meta.allowed_mentions).toEqual({parse:[]})
+      expect((init.body.get('files[0]') as File).type).toBe('image/png')
+      if (channel==='11'&&limited) {limited=false;return Response.json({retry_after:.1},{status:429})}
+      messages.push('PNG')
+    } else messages.push(JSON.parse(String(init.body)).content)
+    sent.set(channel,messages)
+    return Response.json({id:String(1000+Number(channel)*100+messages.length),channel_id:channel})
+  })
+  await r.alarm(); r.restart()
+  expect((await r.request('edition',replay!)).status).toBe(202)
+  for(let i=1;i<=20;i++){vi.setSystemTime(now+i*1000);await r.alarm()}
+  expect(draw).toHaveBeenCalledTimes(1)
+  expect(sent.get('11')).toEqual(sent.get('22'))
+  const messages=sent.get('11')!
+  expect(messages).toHaveLength(12); expect(messages[0]).toBe('PNG')
+  expect(messages[1]).toContain('原文 <'+original+'0>');expect(messages[1]).toContain(long)
+  expect(messages.slice(2).join('')).not.toContain('原文 <'+original)
+  expect(messages.at(-1)).toContain('トレンド');r.db.close()
+})
+
+it('画像を生成できない号も原文と本文を配信し、見出しだけの紙面には考察を載せない',async()=>{
+  const f=fixture()
+  f.s.preparePaper=vi.fn(async()=>undefined)
+  await run(f.s)
+  expect(f.s.preparePaper).toHaveBeenCalledTimes(1);expect(f.sent[0]).toContain('原文 <')
+  const paper=topPaper({source:{...item,title:'<script>記事</script>'},sources:[item],full:false,score:-1,keys:[]},f.s.sites,now)
+  const html=paperHtml(paper)
+  expect(html).toContain('&lt;script&gt;記事'); expect(html).toContain('本文未取得')
+  expect(html).not.toContain('エンジニアへの影響')
+})
+
+it('添付だけが拒まれても登録を保持し、続く記事本文を届ける',async()=>{
+  vi.useFakeTimers({toFake:['Date']}); vi.setSystemTime(now-1)
+  const r=registry()
+  await r.change('1','11');vi.setSystemTime(now)
+  const form=new FormData()
+  form.set('edition',JSON.stringify({time:now,parts:['記事本文'],auditChannel:'11',paperKey:'a'.repeat(64)}))
+  form.set('title','記事');form.set('png',new Blob(['png'],{type:'image/png'}),'paper.png')
+  expect((await r.request('edition',form)).status).toBe(202)
+  const posts:string[]=[]
+  vi.stubGlobal('fetch',async (_url:string,init:RequestInit)=>{
+    if(init.method!=='POST')return Response.json({channel_id:'11',id:'11'})
+    if(init.body instanceof FormData){posts.push('添付');return new Response(null,{status:403})}
+    posts.push(JSON.parse(String(init.body)).content);return Response.json({id:'1234',channel_id:'11'})
+  })
+  await r.alarm(); r.restart(); vi.setSystemTime(now+1000); await r.alarm()
+  expect(posts).toEqual(['添付','記事本文'])
+  expect(r.db.prepare('SELECT channel FROM webhook_subscription').get()?.channel).toBe('11')
+  expect(r.db.prepare('SELECT message FROM subscription_receipt ORDER BY part').all().map(x=>x.message)).toEqual([null,'1234'])
+  r.db.close()
 })

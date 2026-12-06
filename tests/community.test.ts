@@ -70,6 +70,7 @@ describe('媒体ごとの取得方法', () => {
     expect(items).toHaveLength(2)
     expect(items[0]).toMatchObject({dateKind:'submitted',url:'https://news.ycombinator.com/item?id=1',metadataOnly:true})
     expect(items[0].linkedUrl).toBeUndefined()
+    expect(items[0].originalUrl).toBe(ext)
     const original = await keysFor({...items[0],linkedKey:undefined,url:ext},{body:''})
     expect(original).toContain(items[0].linkedKey)
     expect(await c.page(site('hn'),items[0])).toEqual({body:''})

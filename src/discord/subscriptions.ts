@@ -1,5 +1,6 @@
-import { dayMs, limitedText } from '../utils/core'
-import { executeWebhook, morningAvatarUrl, readDiscord } from './index'
+import { dayMs, jstDay, limitedText } from '../utils/core'
+import { executeWebhook, executePaper, morningAvatarUrl, readDiscord } from './index'
+import { maxPaperBytes } from './paper'
 import type { Bindings } from '../types'
 import type { SharedEdition } from '../pipeline'
 import { incoming, subscriptionsEnabled, sealHook, hookEndpoint } from './registration'
@@ -18,6 +19,7 @@ export class DiscordSubscriptions {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS webhook_subscription
       (channel TEXT PRIMARY KEY, hook TEXT NOT NULL UNIQUE, sealed TEXT NOT NULL, since INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS edition (issue INTEGER PRIMARY KEY, parts TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS edition_paper (issue INTEGER PRIMARY KEY, key TEXT NOT NULL, title TEXT NOT NULL, png BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS subscription_receipt (issue INTEGER NOT NULL, part INTEGER NOT NULL, channel TEXT NOT NULL,
         hook TEXT, message TEXT UNIQUE, PRIMARY KEY (issue, part));
       CREATE TABLE IF NOT EXISTS webhook_delivery (channel TEXT NOT NULL, issue INTEGER NOT NULL, part INTEGER NOT NULL DEFAULT 0,
@@ -36,14 +38,15 @@ export class DiscordSubscriptions {
     }
     if (request.method === 'GET' && /^\/messages\/\d{1,22}$/.test(path)) {
       const id = path.split('/').at(-1)!
-      const row = this.sql.exec<{channel:string;hook:string;sealed:string | null}>(`SELECT r.channel, r.hook, s.sealed
+      const row = this.sql.exec<{channel:string;hook:string;sealed:string | null;part:number;issue:number}>(`SELECT r.channel, r.hook, s.sealed, r.part, r.issue
         FROM subscription_receipt r LEFT JOIN webhook_subscription s ON s.channel = r.channel AND s.hook = r.hook
         WHERE r.message = ?`, id).toArray()[0]
       if (!row) return new Response(null,{status:404})
       if (!row.sealed) return new Response(null,{status:503})
       try {
         const endpoint = await hookEndpoint(this.env.WEBHOOK_ENCRYPTION_KEY!, row.channel, row.hook, row.sealed)
-        return Response.json({content: await readDiscord(endpoint,id)})
+        const filename = row.part === -1 ? 'asasift-'+jstDay(row.issue)+'.png' : undefined
+        return Response.json({content: await readDiscord(endpoint,id,fetch,filename)})
       } catch { return new Response(null,{status:503}) }
     }
     if (request.method !== 'POST') return new Response(null, { status: 404 })
@@ -60,7 +63,19 @@ export class DiscordSubscriptions {
       return new Response(null, { status: 204 })
     }
     if (path !== '/edition') return new Response(null, { status: 404 })
-    const { time, parts, primary, auditChannel } = await request.json() as SharedEdition
+    let edition: SharedEdition, image: ArrayBuffer | undefined, title = ''
+    if (request.headers.get('content-type')?.startsWith('multipart/form-data')) {
+      const form = await request.formData(), png = form.get('png'), metadata = form.get('edition')
+      if (!png || typeof png === 'string' || png.type !== 'image/png' || !png.size || png.size > maxPaperBytes || typeof metadata !== 'string') return new Response(null,{status:400})
+      edition = JSON.parse(metadata)
+      if (!/^[a-f0-9]{64}$/.test(edition.paperKey ?? '')) return new Response(null,{status:400})
+      image = await png.arrayBuffer()
+      title = String(form.get('title') ?? '').slice(0,1000)
+    } else {
+      edition = await request.json() as SharedEdition
+      if (edition.paperKey) return new Response(null,{status:400})
+    }
+    const { time, parts, primary, auditChannel } = edition
     if (!Number.isSafeInteger(time) || time < Date.now() - 7 * dayMs || !Array.isArray(parts) ||
         (auditChannel !== undefined && (primary !== undefined || !/^\d{1,20}$/.test(auditChannel))) ||
         !parts.length || !parts.every(p => typeof p === 'string' && p.length > 0 && p.length <= 2000)) {
@@ -71,11 +86,16 @@ export class DiscordSubscriptions {
     const accepted = this.storage.transactionSync(() => {
       const body = JSON.stringify(parts)
       const inserted = this.sql.exec('INSERT OR IGNORE INTO edition VALUES (?, ?) RETURNING issue', time, body).toArray()
-      if (!inserted.length) return this.sql.exec<{parts:string}>('SELECT parts FROM edition WHERE issue = ?',time).one().parts === body
-      this.sql.exec(`INSERT INTO webhook_delivery (channel, issue)
-        SELECT channel, ? FROM webhook_subscription WHERE channel != ? AND since <= ?`, time, primary ?? '', time)
+      if (!inserted.length) {
+        const saved = this.sql.exec<{key:string}>('SELECT key FROM edition_paper WHERE issue=?',time).toArray()[0]
+        return saved?.key === edition.paperKey && this.sql.exec<{parts:string}>('SELECT parts FROM edition WHERE issue = ?',time).one().parts === body
+      }
+      // -1は画像だけの先頭投稿。本文は従来どおり0から数え、保存済みの号も同じ番号で再開する。
+      if (image) this.sql.exec('INSERT INTO edition_paper VALUES (?,?,?,?)',time,edition.paperKey!,title,image)
+      this.sql.exec(`INSERT INTO webhook_delivery (channel, issue, part)
+        SELECT channel, ?, ? FROM webhook_subscription WHERE channel != ? AND since <= ?`, time, image ? -1 : 0, primary ?? '', time)
       if (auditChannel) {
-        for (let i = 0; i < parts.length; i++) this.sql.exec('INSERT INTO subscription_receipt (issue, part, channel) VALUES (?, ?, ?)', time, i, auditChannel)
+        for (let i = image ? -1 : 0; i < parts.length; i++) this.sql.exec('INSERT INTO subscription_receipt (issue, part, channel) VALUES (?, ?, ?)', time, i, auditChannel)
       }
       return true
     })
@@ -87,6 +107,7 @@ export class DiscordSubscriptions {
     this.storage.transactionSync(() => {
       this.sql.exec('DELETE FROM webhook_delivery WHERE issue < ?', now - 7 * dayMs)
       this.sql.exec('DELETE FROM edition WHERE issue < ?', now - 7 * dayMs)
+      this.sql.exec('DELETE FROM edition_paper WHERE issue < ?', now - 7 * dayMs)
       this.sql.exec('DELETE FROM subscription_receipt WHERE issue < ?', now - 7 * dayMs)
     })
     if (!this.sql.exec('SELECT 1 FROM webhook_delivery LIMIT 1').toArray().length) return
@@ -102,7 +123,7 @@ export class DiscordSubscriptions {
     await this.storage.setAlarm(now + 60000)
     for (let i = 0; i < 5; i++) {
       const next = this.sql.exec<Delivery>(`SELECT s.hook, s.sealed, d.channel, d.issue, d.part, d.attempts,
-        json_extract(e.parts, '$[' || d.part || ']') AS content, json_array_length(e.parts) AS total
+        CASE WHEN d.part >= 0 THEN json_extract(e.parts, '$[' || d.part || ']') ELSE '' END AS content, json_array_length(e.parts) AS total
         FROM webhook_delivery d JOIN webhook_subscription s USING (channel) JOIN edition e USING (issue)
         WHERE d.due <= ? AND ${firstIssue}
         ORDER BY d.due, d.issue, d.channel LIMIT 1`, Date.now()).toArray()[0]
@@ -123,12 +144,23 @@ export class DiscordSubscriptions {
       const url = await hookEndpoint(this.env.WEBHOOK_ENCRYPTION_KEY!, channel, item.hook, item.sealed)
       // 移動されたWebhookから意図しないチャンネルに朝刊を送らない。
       let response: Response | undefined
-      if (part === 0) {
+      if (part <= 0) {
         const target = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(8000) })
         if (!target.ok) response = target
         else {
           const meta = JSON.parse(await limitedText(target, 16000))
           if (meta.channel_id !== channel || meta.id !== item.hook) response = new Response(null, { status: 404 })
+        }
+      }
+      if (!response && part === -1) {
+        const paper = this.sql.exec<{png:ArrayBuffer;title:string}>('SELECT png,title FROM edition_paper WHERE issue=?',issue).one()
+        response = await executePaper(url,{...paper,date:jstDay(issue)})
+        // 添付権限やサイズの制約で画像だけが拒まれた場合も、その宛先の本文は届ける。
+        if ([400,403,413].includes(response.status)) {
+          await response.body?.cancel()
+          this.sql.exec('UPDATE webhook_delivery SET part=0, attempts=0, due=? WHERE issue=? AND channel=? AND part=-1',Date.now()+100,issue,channel)
+          console.warn(JSON.stringify({event:'morning_paper_rejected',status:response.status}))
+          return false
         }
       }
       response ??= await executeWebhook(url, item.content, fetch, 'AsaSift', morningAvatarUrl)

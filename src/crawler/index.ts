@@ -31,7 +31,10 @@ export class Crawler {
     }
     for (const item of items) {
       if (item.linkedUrl && !this.publisher(item.linkedUrl)) {
-        // 未登録のリンク先は照合用の署名だけ保持し、配信にはコミュニティの投稿URLを使う。
+        // 原文リンクの掲載と本文の取得可否を分ける。認証情報や個人用媒体は公開しない。
+        const hostname = new URL(item.linkedUrl).hostname
+        if (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(hostname) && !/\.(?:local|localhost|internal|test|invalid)$/i.test(hostname) &&
+          !this.sources.some(s => unavailable(s,this.settings) && s.hosts.some(h => hostname === h || hostname.endsWith('.'+h)))) item.originalUrl = item.linkedUrl
         item.linkedKey = await hash('url:' + item.linkedUrl)
         delete item.linkedUrl
       }

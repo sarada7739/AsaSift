@@ -2,6 +2,7 @@ import type { Story, Site, Candidate } from '../types'
 import type { Transport } from '../crawler/http'
 import { limitedText } from '../utils/core'
 import { detailPoints, mentionsPublisher, readableAmounts, readerText } from './editorial'
+import type { PaperImage } from './paper'
 
 // Discordの装飾記号はエスケープし、画面に出る技術名の綴りを保つ。
 const safe = (s: string) => s.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, ' ')
@@ -27,7 +28,7 @@ function citation(c: Candidate, sites: Site[]) {
   return source + '\n<' + c.url + '>'
     + (c.linkedUrl && c.linkedUrl !== c.url ? '\n元記事 <' + c.linkedUrl + '>' : '')
 }
-export function formatStory(story: Story, sites: Site[]) {
+export function formatStory(story: Story, sites: Site[], includeHeadline = false) {
   const a = story.analysis, lines: string[] = []
   const points = detailPoints(story).map(japanese).filter(Boolean)
   if (a) {
@@ -43,6 +44,7 @@ export function formatStory(story: Story, sites: Site[]) {
       if (impact) lines.push('【エンジニアへの影響・AIの考察】', impact)
       if (outlook) lines.push('【今後の影響・AIの考察】', outlook)
     } else {
+      if (includeHeadline && title && summary && title !== summary) lines.push('**' + title + '**')
       lines.push(story.full ? '【短報】' : '【見出しから｜本文未取得】', summary || title || safe(story.source.title))
     }
   } else if (sites.find(site => site.id === story.source.site)?.provider === 'headline-rss') lines.push('【公式RSS・見出し配信】')
@@ -85,6 +87,17 @@ export function webhookUrl(secret: string | undefined) {
 }
 export const morningAvatarUrl = 'https://cdn.discordapp.com/app-icons/1579067821164466248/e056b2f4bb0192cb055743df29fb8c82.png?size=256'
 
+export function executePaper(secret: string | undefined, paper: PaperImage, http: Transport = fetch) {
+  const url = webhookUrl(secret)
+  url.search = '?wait=true'
+  const filename = 'asasift-' + paper.date + '.png'
+  const form = new FormData()
+  form.set('payload_json', JSON.stringify({ username:'AsaSift', avatar_url:morningAvatarUrl, allowed_mentions:{parse:[]},
+    attachments:[{id:0,filename,description:('AsaSift 朝刊　'+paper.date+'　'+paper.title).slice(0,1000)}] }))
+  form.set('files[0]',new Blob([paper.png],{type:'image/png'}),filename)
+  return http(url.href,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(15000),body:form})
+}
+
 export function executeWebhook(secret: string | undefined, content: string, http: Transport = fetch, username?: string, avatarUrl?: string) {
   const url = webhookUrl(secret)
   url.search = '?wait=true'
@@ -105,7 +118,7 @@ export async function postDiscord(secret: string | undefined, content: string, h
 }
 
 // 同じWebhookが送った受領IDだけを照会する。Webhook自体の失効は記事の削除と区別する。
-export async function readDiscord(secret: string | undefined, id: string, http: Transport = fetch) {
+export async function readDiscord(secret: string | undefined, id: string, http: Transport = fetch, paperFilename?: string) {
   if (!/^\d{1,22}$/.test(id)) throw new Error('受領IDが不正です')
   const url = webhookUrl(secret)
   url.pathname += '/messages/' + id
@@ -114,5 +127,7 @@ export async function readDiscord(secret: string | undefined, id: string, http: 
   const data = JSON.parse(await limitedText(res, 100000))
   if (res.status === 404 && data.code === 10008) return null
   if (!res.ok || data.id !== id || typeof data.content !== 'string') throw new Error('投稿を確認できません')
+  if (paperFilename && !(data.attachments?.length === 1 && data.attachments[0].filename === paperFilename &&
+    data.attachments[0].content_type === 'image/png' && data.attachments[0].size > 0)) throw new Error('紙面の添付を確認できません')
   return data.content as string
 }
