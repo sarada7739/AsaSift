@@ -7,6 +7,7 @@ const guide = new URL('../guide/', import.meta.url)
 const files = new Map([
   ['index.html', 'text/html; charset=utf-8'], ['style.css', 'text/css'],
   ['tokens.css', 'text/css'], ['base.css', 'text/css'],
+  ['art/editor-avatar.png', 'image/png'],
   ['fonts/bricolage-grotesque.woff2', 'font/woff2'], ['fonts/OFL.txt', 'text/plain'],
   ['fonts/stix-two-text.woff2', 'font/woff2'], ['fonts/STIX-OFL.txt', 'text/plain'],
   ...['wall-street', 'news-desk', 'gaslight', 'exchange', 'paper', 'ink'].map(name => ['art/' + name + '.webp', 'image/webp']),

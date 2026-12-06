@@ -24,7 +24,7 @@ a:hover { text-decoration-color: var(--color-accent); }
 .mast::after { content: ""; position: absolute; bottom: 0; inset-inline: var(--gutter); border-bottom: 1px solid var(--color-rule-2); }
 .brand, .mast nav { display: flex; align-items: center; }
 .brand { gap: var(--space-sm); font: 600 clamp(1.35rem, 2.8vw, 2.15rem)/1 var(--font-display); text-decoration: none; }
-.mark { width: .86em; height: .67em; display: inline-block; border-block: 1px solid currentColor; background: linear-gradient(currentColor,currentColor) left center / 100% 1px no-repeat; }
+.brand-icon { width: clamp(1.65rem, 3.2vw, 2.25rem); height: auto; border-radius: 50%; }
 .mast nav { gap: var(--space-xl); }
 .mast nav a { display: inline-flex; align-items: center; min-height: 2.75rem; white-space: nowrap; color: var(--color-ink-2); font-size: var(--text-sm); text-decoration: none; }
 .mast nav a:hover, .brand:hover { color: var(--color-focus); }

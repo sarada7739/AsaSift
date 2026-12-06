@@ -3,16 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="海外のIT・AIニュースを日本語で読めるDiscordの朝刊「AsaSift」の利用ガイドです。配信見本と記事の読み方のほか、朝刊がいつ届くかを案内します。">
+  <meta name="description" content="AsaSiftは海外のIT・AIニュースを日本語で届けるDiscordの朝刊です。自分のチャンネルで受け取る方法、配信見本、記事の読み方を紹介します。">
   <title>AsaSift 利用ガイド</title>
   <link rel="canonical" href="https://asasift.pages.dev/">
-  <link rel="icon" href="data:,">
+  <link rel="icon" type="image/png" sizes="128x128" href="./art/editor-avatar.png">
   <link rel="stylesheet" href="./style.css">
 </head>
 <body id="top">
   <a class="skip" href="#main">本文へ移動</a>
   <header class="mast container">
-    <a class="brand" href="#top" aria-label="AsaSift ページの先頭へ"><span class="mark" aria-hidden="true"></span>AsaSift</a>
+    <a class="brand" href="#top" aria-label="AsaSift ページの先頭へ"><img class="brand-icon" src="./art/editor-avatar.png" width="36" height="36" alt="">AsaSift</a>
     <nav aria-label="ページ内目次"><a href="#sample">配信見本</a><a href="#setup">読み方</a><a href="#questions">よくある質問</a></nav>
   </header>
   <main id="main">
@@ -21,7 +21,7 @@
       <div class="opening">
         <h1 id="name" lang="en">AsaSift</h1>
         <p class="lead">海外のIT・AIニュースを<br>日本語で読めるDiscordの朝刊です。</p>
-        <a class="primary" href="#setup">朝刊の読み方を見る</a>
+        <a class="primary" href="https://asasift.sarada7739.workers.dev/subscribe">Discordで朝刊を受け取る</a>
         <dl class="schedule">
           <div><dt>収集開始</dt><dd><b>07:00</b> <small>日本時間</small></dd></div>
           <div><dt>1日の配信記事数</dt><dd><b>10</b> <small>件まで</small></dd></div>
@@ -75,7 +75,7 @@
     <section id="questions" class="container questions" aria-labelledby="questions-title">
       <h2 id="questions-title">よくある質問</h2>
       <dl class="questions-list">
-        <div><dt>自分のサーバーでも朝刊を受け取れますか？</dt><dd><a href="https://asasift.sarada7739.workers.dev/subscribe">朝刊の登録ページ</a>で、ご自身のサーバーのテキストチャンネルを登録してください。次号からそのチャンネルに全記事とトレンドが届きます。配信を停止するには、Discordのチャンネル設定で朝刊用のWebhookを削除してください。</dd></div>
+        <div><dt>自分のサーバーでも朝刊を受け取れますか？</dt><dd>サーバーを管理している方は、<a href="https://asasift.sarada7739.workers.dev/subscribe">登録ページ</a>の「Discordでチャンネルを選ぶ」から、サーバーと受け取りたいチャンネルを選んで許可してください。次号から、その日の全記事とトレンドが届きます。停止するときは、そのチャンネルの設定で朝刊用のWebhookを削除してください。</dd></div>
         <div><dt>どんなニュースが読めますか？</dt><dd>生成AI、開発ツール、プログラミング言語、クラウドなど、ソフトウェア開発に関わる海外のニュースを取り上げます。</dd></div>
         <div><dt>毎朝7時に届きますか？</dt><dd>朝7時（日本時間）は新着記事を集め始める時刻です。記事を選んで要約してから朝刊を届けます。配信する記事がない日は投稿しません。</dd></div>
         <div><dt>「本文未取得」とはどういう意味ですか？</dt><dd>元記事の本文を確認できなかったときに表示します。その場合は見出しや概要から分かることだけを要約します。</dd></div>

@@ -24,12 +24,14 @@ try {
     const state = await page.evaluate(() => ({
       localFont: [...document.fonts].some(face => face.family.includes('STIX Two Text') && face.status === 'loaded'),
       engraving: document.querySelector('.engraving')?.naturalWidth > 0,
+      brandIcon: document.querySelector('.brand-icon')?.naturalWidth === 128,
+      subscription: document.querySelector('a.primary')?.href === 'https://asasift.sarada7739.workers.dev/subscribe',
       anchors: [...document.querySelectorAll('a[href^="#"]')].every(a => document.getElementById(a.hash.slice(1))),
       overflow: [...document.querySelectorAll('h1, h2, summary, nav a, .sheet, pre')].filter(el => el.checkVisibility())
         .some(el => el.getBoundingClientRect().right > innerWidth + 1 || el.scrollWidth > el.clientWidth + 2),
     }))
-    assert.deepEqual(state, { localFont: true, engraving: true, anchors: true, overflow: false }, '表示またはリンク異常 ' + width + 'px')
-    await page.click('a.primary')
+    assert.deepEqual(state, { localFont: true, engraving: true, brandIcon: true, subscription: true, anchors: true, overflow: false }, '表示またはリンク異常 ' + width + 'px')
+    await page.click('nav a[href="#setup"]')
     assert.equal(new URL(page.url()).hash, '#setup')
     for (const summary of await page.$$('details > summary')) {
       await summary.focus()
