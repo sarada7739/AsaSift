@@ -28,7 +28,13 @@ it('実測の通常入力、キャッシュの読み書き、推論を含む出�
 it('Solのファイル選択、修正案、費用、再現用・修正後の別々の適用を確認する',async()=>{
   const opts=await setup()
   const http=vi.fn().mockResolvedValueOnce(reply('read_sources',{paths:['src/example.ts']})).mockResolvedValueOnce(reply('propose_repair',plan))
-  const result=await generate({...opts,http})
+  const reserve=vi.fn()
+  const result=await generate({...opts,http,reserve})
+  expect(reserve.mock.calls).toEqual([['read_sources'],['propose_repair']])
+  for(const [target,init] of http.mock.calls) {
+    expect(target).toBe('https://api.openai.com/v1/responses')
+    expect(init.headers.Authorization).toBe('Bearer mock')
+  }
   expect(result.status).toBe('修正案あり')
   expect(result.estimatedUsd).toBeCloseTo(0.00696,10)
   const request=JSON.parse(http.mock.calls[1][1].body)
@@ -47,6 +53,14 @@ it('予算超過はリクエスト前に止め、API切断時には確認でき�
   const report=JSON.parse(await readFile(join(opts.dir,'usage.json'),'utf8'))
   expect(report.unconfirmed).toBe(1)
   expect(http).toHaveBeenCalledTimes(1)
+})
+it('修正キーが空か予約が拒否された場合、生成を呼ばず料金も未確定にしない',async()=>{
+  const opts=await setup(), http=vi.fn(), reserve=vi.fn().mockRejectedValue(Error())
+  await expect(generate({...opts,key:'',http,reserve})).rejects.toThrow()
+  expect(reserve).not.toHaveBeenCalled()
+  await expect(generate({...opts,http,reserve})).rejects.toThrow()
+  expect(http).not.toHaveBeenCalled()
+  expect(JSON.parse(await readFile(join(opts.dir,'usage.json'),'utf8'))).toMatchObject({estimatedUsd:0,unconfirmed:0})
 })
 it('秘密ファイルの読取要求や設定の編集を拒否し、失敗時も消費済み料金を記録する',async()=>{
   const opts=await setup(),http=vi.fn().mockResolvedValueOnce(reply('read_sources',{paths:['.dev.vars.production']}))

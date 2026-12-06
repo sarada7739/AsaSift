@@ -123,7 +123,7 @@ export default {
   },
   async fetch(request: Request, env: Env) {
     const url = new URL(request.url)
-    if (url.pathname==='/sol-repair' || url.pathname==='/sol-repair/probe') return routeRepair(request,env.COORDINATOR,url.pathname.endsWith('/probe'))
+    if (url.pathname==='/sol-repair/reserve' || url.pathname==='/sol-repair/probe') return routeRepair(request,env.COORDINATOR,url.pathname.endsWith('/probe'))
     if (request.method !== 'GET' || url.pathname !== '/health' || !env.STATUS_READ_TOKEN ||
       request.headers.get('Authorization') !== 'Bearer ' + env.STATUS_READ_TOKEN) return new Response(null, {status:404})
     const day = url.searchParams.get('day') ?? ''

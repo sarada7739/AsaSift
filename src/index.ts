@@ -13,7 +13,7 @@ import { localServices } from './pipeline/local'
 import type { Bindings, Ledger } from './types'
 import { jstDay, log } from './utils/core'
 import { snapshot, type Audit } from './monitor/audit'
-import { inferRepair } from './monitor/repair-access'
+import { reserveRepair } from './monitor/repair-access'
 
 type Env = Bindings & { LOCAL_DEMO?: string }
 class SqlLedger implements Ledger {
@@ -39,8 +39,8 @@ export class NewsCoordinator {
 
   async fetch(request: Request) {
     const url = new URL(request.url)
-    if (request.method==='GET' && url.pathname==='/repair-ready') return new Response(null,{status:this.env.OPENAI_API_KEY?204:503})
-    if (request.method==='POST' && url.pathname==='/repair-infer') return inferRepair(request,this.env.OPENAI_API_KEY,this.ctx.storage)
+    if (request.method==='GET' && url.pathname==='/repair-ready') return new Response(null,{status:204})
+    if (request.method==='POST' && url.pathname==='/repair-reserve') return reserveRepair(request,this.ctx.storage)
     if (request.method === 'GET' && url.pathname === '/execution') {
       const day = url.searchParams.get('day')
       const [job, complete, fatal] = await Promise.all([

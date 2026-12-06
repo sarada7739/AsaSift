@@ -69,4 +69,5 @@ jobs:
       probe: ${{ github.event_name == 'workflow_dispatch' }}
       smoke: ${{ github.event_name == 'workflow_dispatch' && inputs.test_repair == true }}
     secrets:
+      repair_key: ${{ secrets.ASASIFT_REPAIR_OPENAI_KEY }}
       alert_hook: ${{ secrets.ASASIFT_ALERT_WEBHOOK }}

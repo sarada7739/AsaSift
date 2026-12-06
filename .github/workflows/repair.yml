@@ -8,6 +8,7 @@ on:
       probe: {type: boolean, default: false}
       smoke: {type: boolean, default: false}
     secrets:
+      repair_key: {required: true}
       alert_hook: {required: true}
 permissions:
   contents: read
@@ -25,6 +26,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
       - run: node scripts/repair-agent.mjs probe
+        env:
+          REPAIR_KEY: ${{ secrets.repair_key }}
   smoke:
     if: inputs.probe && inputs.smoke && github.ref == 'refs/heads/main'
     permissions: {contents: read}
@@ -88,6 +91,7 @@ jobs:
       - id: agent
         if: steps.start.outputs.started == 'true'
         env:
+          REPAIR_KEY: ${{ secrets.repair_key }}
           REPAIR_BUDGET: ${{ vars.ASASIFT_REPAIR_MAX_USD }}
           INCIDENT: ${{ inputs.incident }}
           REPAIR_DIR: ${{ runner.temp }}/repair

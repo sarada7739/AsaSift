@@ -43,7 +43,7 @@ export async function applyProposal(root,plan,id,mode) {
   return test
 }
 
-export async function generate({root,dir,incident,budget,key,http=fetch,endpoint='https://api.openai.com/v1/responses',fingerprint=''}) {
+export async function generate({root,dir,incident,budget,key,http=fetch,reserve}) {
   const report={model,rateDate:'2026-12-06',calls:[],estimatedUsd:0,unconfirmed:0,status:'開始前'}
   await mkdir(dir,{recursive:true})
   const save=()=>writeFile(join(dir,'usage.json'),JSON.stringify(report,null,2))
@@ -54,10 +54,11 @@ export async function generate({root,dir,incident,budget,key,http=fetch,endpoint
     // UTF-8バイト数とプロトコル用余裕で呼び出し前に保守的に見積もる。
     const bytes=Buffer.byteLength(body)+2048
     if (bytes>100000 || report.estimatedUsd+(bytes*2.50+max*10)/1e6>budget) throw Error('修正予算または入力上限に到達')
+    if (reserve) await reserve(name)
     report.unconfirmed++
     await save()
-    const res=await http(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(120000),
-      headers:{Authorization:'Bearer '+key,'Content-Type':'application/json','X-Repair-Fingerprint':fingerprint},body})
+    const res=await http('https://api.openai.com/v1/responses',{method:'POST',redirect:'error',signal:AbortSignal.timeout(120000),
+      headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body})
     if (!res.ok) throw Error('Solの呼び出しに失敗')
     const data=await res.json()
     const usage=pricedUsage(data.usage)
@@ -98,15 +99,23 @@ if (process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1]))
       idUrl.searchParams.set('audience','asasift-sol-repair')
       const id=await fetch(idUrl,{redirect:'error',signal:AbortSignal.timeout(12000),headers:{Authorization:'Bearer '+env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}})
       if(!id.ok) throw Error()
-      const key=(await id.json()).value
-      const endpoint='https://asasift-monitor.sarada7739.workers.dev/sol-repair'
+      const ticket=(await id.json()).value
+      const ledger='https://asasift-monitor.sarada7739.workers.dev/sol-repair'
       if(op==='probe'){
-        const res=await fetch(endpoint+'/probe',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+key}})
+        if (!env.REPAIR_KEY?.trim()) throw Error()
+        const res=await fetch(ledger+'/probe',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+ticket}})
         if(res.status!==204) throw Error()
-        console.log('GitHubの認証と本番のSolキー登録を確認しました。API利用は0回です。')
+        const meta=await fetch('https://api.openai.com/v1/models/'+model,{redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.REPAIR_KEY}})
+        if(!meta.ok || (await meta.json()).id!==model) throw Error()
+        console.log('修正専用キーでSolのモデル情報と、OIDCで重複防止の予約先を確認しました。生成は0回です。')
         process.exit(0)
       }
-      const r=await generate({root:process.cwd(),dir:env.REPAIR_DIR,key,endpoint,fingerprint:env.FINGERPRINT,
+      const reserve=async phase=>{
+        const res=await fetch(ledger+'/reserve',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
+          headers:{Authorization:'Bearer '+ticket,'X-Repair-Fingerprint':env.FINGERPRINT,'X-Repair-Phase':phase}})
+        if(res.status!==204) throw Error('修正の呼び出しを予約できません')
+      }
+      const r=await generate({root:process.cwd(),dir:env.REPAIR_DIR,key:env.REPAIR_KEY,reserve,
         incident:JSON.parse(Buffer.from(env.INCIDENT,'base64url').toString()),budget:Number(env.REPAIR_BUDGET||0.5)})
       if (r.status==='修正案あり') await writeFile(env.GITHUB_OUTPUT,'proposed=true\n',{flag:'a'})
     } else if (op==='apply') {
