@@ -68,6 +68,10 @@ export type Bindings = {
   BROWSER: Fetcher
   NEWS_KV: KVNamespace
   COORDINATOR: DurableObjectNamespace
+  SUBSCRIPTIONS?: DurableObjectNamespace
+  DISCORD_APPLICATION_ID?: string
+  DISCORD_PUBLIC_KEY?: string
+  DISCORD_BOT_TOKEN?: string
   DISCORD_WEBHOOK_URL?: string
   OPENAI_API_KEY?: string
   COMMUNITY_AUDIENCE?: string

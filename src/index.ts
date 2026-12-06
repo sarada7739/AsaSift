@@ -4,7 +4,9 @@ import { Analyst } from './ai'
 import { RenderSession } from './crawler/browser'
 import { Crawler } from './crawler'
 import { unavailable } from './crawler/community'
-import { postDiscord, readDiscord } from './discord'
+import { postDiscordMessage, readDiscord } from './discord'
+import { handleInteraction, subscriptions, subscriptionsEnabled } from './discord/interactions'
+export { DiscordSubscriptions } from './discord/subscriptions'
 import { research } from './research'
 import { Budget } from './storage/budget'
 import { Delivered } from './storage/history'
@@ -97,7 +99,11 @@ export class NewsCoordinator {
       rank: cs => analyst.rank(cs), analyze: (c,p) => analyst.summarize(c,p),
       research: story => research(story, cfg, env.OPENAI_API_KEY, budget),
       trend: stories => analyst.trend(stories),
-      send: text => postDiscord(env.DISCORD_WEBHOOK_URL, text),
+      send: text => postDiscordMessage(env.DISCORD_WEBHOOK_URL, text),
+      ...(env.LOCAL_DEMO !== 'true' && subscriptionsEnabled(env) ? { distribute: async (edition) => {
+        const response = await subscriptions(env).fetch('https://internal.invalid/edition', { method: 'POST', body: JSON.stringify(edition) })
+        if (!response.ok) throw new Error('購読先への朝刊配信を予約できません')
+      } } : {}),
     }
     if (env.LOCAL_DEMO === 'true') s = localServices(s, job?.time ?? time)
     if (!job) { job = await newJob(s, time); await ledger.put({ job }) }
@@ -129,5 +135,8 @@ export default {
     const response = await env.COORDINATOR.get(id).fetch('https://internal.invalid/start?time=' + controller.scheduledTime, { method: 'POST' })
     if (!response.ok) throw new Error('定期実行を登録できません')
   },
-  fetch() { return new Response(null, { status: 404 }) },
+  fetch(request: Request, env: Env) {
+    if (env.LOCAL_DEMO === 'true') return new Response(null, { status: 404 })
+    return handleInteraction(request, env)
+  },
 } satisfies ExportedHandler<Env>

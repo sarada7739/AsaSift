@@ -6,7 +6,13 @@
   "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
   "triggers": { "crons": ["0 22 * * *"] },
   "kv_namespaces": [{ "binding": "NEWS_KV", "id": "00000000000000000000000000000001" }],
-  "durable_objects": { "bindings": [{ "name": "COORDINATOR", "class_name": "NewsCoordinator" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["NewsCoordinator"] }],
+  "durable_objects": { "bindings": [
+    { "name": "COORDINATOR", "class_name": "NewsCoordinator" },
+    { "name": "SUBSCRIPTIONS", "class_name": "DiscordSubscriptions" }
+  ] },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["NewsCoordinator"] },
+    { "tag": "v2", "new_sqlite_classes": ["DiscordSubscriptions"] }
+  ],
   "vars": { "LOCAL_DEMO": "true" }
 }

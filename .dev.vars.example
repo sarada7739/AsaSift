@@ -1,5 +1,9 @@
 # 本番の値は wrangler secret put で登録する。ローカルのデモはキー不要。
 DISCORD_WEBHOOK_URL=
+# 他サーバーへの配信を有効にするDiscordアプリの設定。
+DISCORD_APPLICATION_ID=
+DISCORD_PUBLIC_KEY=
+DISCORD_BOT_TOKEN=
 OPENAI_API_KEY=
 # 個人向けのdaily.dev朝刊を使う場合に設定する。
 DAILY_DEV_TOKEN=

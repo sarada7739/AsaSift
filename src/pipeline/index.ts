@@ -21,12 +21,15 @@ export interface Services {
   analyze(item: Candidate, data: PageData): Promise<Analysis | undefined>
   research(story: Story): Promise<Story['research']>
   trend(stories: Story[]): Promise<string | undefined>
-  send(message: string): Promise<string>
+  send(message: string): Promise<string | { id: string; channel?: string }>
+  distribute?(edition: SharedEdition): Promise<void>
   now(): number
 }
 type Ranked = { item: Candidate; score: number }
+export interface SharedEdition { time: number; parts: string[]; primary?: string }
 export interface Job {
   audit?: Audit
+  shared?: SharedEdition
   time: number
   phase: 'list' | 'rank' | 'read' | 'prepare' | 'send' | 'mirror' | 'finish'
   siteIds: string[]
@@ -45,7 +48,9 @@ export interface Job {
 export async function newJob(s: Services, time: number): Promise<Job> {
   const sites = s.sites.filter(i => i.enabled)
   const cursors = await s.ledger.get<Record<string, number>>('cursors') ?? {}
+  const morning = new Date(time + 9 * 3600000).toISOString().slice(11, 16) === '07:00'
   return { time, phase: 'list', siteIds: sites.map(i => i.id), ok: [],
+    ...(s.distribute && morning ? { shared: { time, parts: [] } } : {}),
     since: Object.fromEntries(sites.map(i => [i.id, cursors[i.id] ?? time - s.cfg.lookback * 3600000])),
     candidates: [], ranked: [], stories: [], done: [], chunks: [], part: 0, failures: 0 }
 }
@@ -58,9 +63,11 @@ function applySourcePolicy(job: Job, sites: Site[]) {
   const eligible = ({site,linkedUrl}: Candidate) => enabled.some(s => s.id === site) &&
     (!linkedUrl || enabled.some(s => allowed(linkedUrl,s.hosts)))
   const publishable = (story: Story) => story.sources.every(eligible)
+  if (job.done.some(story => !publishable(story))) delete job.shared
   job.candidates = job.candidates.filter(eligible)
   job.ranked = job.ranked.filter(r => eligible(r.item))
   if (job.phase === 'send' && (job.delivery === 'story' ? !publishable(job.stories[0]) : !job.done.every(publishable))) {
+    if (job.part > 0) delete job.shared
     job.chunks = []
     job.part = 0
     job.phase = 'prepare'
@@ -70,6 +77,7 @@ function applySourcePolicy(job: Job, sites: Site[]) {
 }
 // 各段階の出力・送信位置は同じストレージ書き込みで確定する。
 export async function step(s: Services, job: Job) {
+  if (!s.distribute) delete job.shared
   applySourcePolicy(job, s.sites)
   const { cfg, ledger, budget, history } = s
   const extra: Record<string, unknown> = {}
@@ -159,7 +167,13 @@ export async function step(s: Services, job: Job) {
     }
     case 'send': {
       // Discordが明示的なメッセージIDを返した断片だけ進める。
-      const messageId = await s.send(job.chunks[job.part])
+      const content = job.chunks[job.part]
+      const ack = await s.send(content)
+      const messageId = typeof ack === 'string' ? ack : ack.id
+      if (job.shared) {
+        job.shared.parts.push(content)
+        if (typeof ack !== 'string' && ack.channel) job.shared.primary = ack.channel
+      }
       const part = job.audit?.parts.at(job.part - job.chunks.length)
       if (part) part.id = messageId
       log(cfg.logLevel, 'discord_acknowledged', { messageId, jobTime: job.time, kind: job.delivery ?? 'story', part: job.part + 1 }, 'info')
@@ -185,6 +199,7 @@ export async function step(s: Services, job: Job) {
       break
     }
     case 'finish': {
+      if (job.shared?.parts.length && s.distribute) await s.distribute(job.shared)
       const cursors = await ledger.get<Record<string, number>>('cursors') ?? {}
       for (const [id, start] of Object.entries(job.since)) cursors[id] ??= start
       for (const site of job.ok) cursors[site] = Math.max(cursors[site] ?? 0, job.time)

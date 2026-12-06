@@ -83,7 +83,7 @@ export function webhookUrl(secret: string | undefined) {
   if (url.origin !== 'https://discord.com' || url.username || url.password || !/^\/api\/(?:v\d+\/)?webhooks\/\d+\/[\w-]+$/.test(url.pathname)) throw new Error('Webhookの形式が不正です')
   return url
 }
-export async function postDiscord(secret: string | undefined, content: string, http: Transport = fetch) {
+export async function postDiscordMessage(secret: string | undefined, content: string, http: Transport = fetch) {
   const url = webhookUrl(secret)
   url.search = '?wait=true'
   const response = await http(url.href, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
@@ -92,7 +92,11 @@ export async function postDiscord(secret: string | undefined, content: string, h
   if (!response.ok) { await response.body?.cancel(); throw new Error('Discord HTTP ' + response.status) }
   const ack = JSON.parse(await limitedText(response, 50000))
   if (typeof ack.id !== 'string' || !/^\d+$/.test(ack.id)) throw new Error('Discord受領確認なし')
-  return ack.id as string
+  return { id: ack.id as string, channel: typeof ack.channel_id === 'string' ? ack.channel_id : undefined }
+}
+
+export async function postDiscord(secret: string | undefined, content: string, http: Transport = fetch) {
+  return (await postDiscordMessage(secret, content, http)).id
 }
 
 // 同じWebhookが送った受領IDだけを照会する。Webhook自体の失効は記事の削除と区別する。
