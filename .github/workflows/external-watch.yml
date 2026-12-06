@@ -13,7 +13,7 @@ jobs:
     with:
       day: '2026-12-06'
       fingerprint: 'd1211206012345678901'
-      incident: '5Y2Y55m66Kmm6aiT5bCC55So44GuIHNyYy9kcmlsbC9taXNzaW5nLWFydGljbGVzLnRzIOOBriBjb3VudE1pc3NpbmdBcnRpY2xlcyDjgafjgIHkuojlrpogQSxCLEPjgIHlj5fpoJggQSxDLEMsWCDjga7jgajjgY3mnKrphY3kv6Hku7bmlbDjgYwy44Go6KGo56S644GV44KM44KL44CC5LuV5qeY44Gn44GvMeOAguWFpeWKm-OBrumHjeikh-OBrzHku7bjgajjgZfjgabmibHjgYTjgIHkuojlrprlpJbjga7lj5fpoJjjga_nhKHoppbjgZnjgovjgILjgZPjga7plqLmlbDjga7ljp_lm6DjgpLoqr_jgbnjgIHpgJrluLjjga5WaXRlc3Tlm57luLDjg4bjgrnjg4jjgpLov73liqDjgZnjgovjgII'
+      incident: 'WyLljZjnmbroqabpqJPlsILnlKjjga4gc3JjL2RyaWxsL21pc3NpbmctYXJ0aWNsZXMudHMg44GuIGNvdW50TWlzc2luZ0FydGljbGVzIOOBp-OAgeS6iOWumiBBLEIsQ-OAgeWPl-mgmCBBLEMsQyxYIOOBruOBqOOBjeacqumFjeS_oeS7tuaVsOOBjDLjgajooajnpLrjgZXjgozjgovjgILku5Xmp5jjgafjga8x44CC5YWl5Yqb44Gu6YeN6KSH44GvMeS7tuOBqOOBl-OBpuaJseOBhOOAgeS6iOWumuWkluOBruWPl-mgmOOBr-eEoeimluOBmeOCi-OAguOBk-OBrumWouaVsOOBruWOn-WboOOCkuiqv-OBueOAgemAmuW4uOOBrlZpdGVzdOWbnuW4sOODhuOCueODiOOCkui_veWKoOOBmeOCi-OAgiJd'
     secrets:
       alert_hook: ${{ secrets.ASASIFT_ALERT_WEBHOOK }}
       drill_key: ${{ secrets.ASASIFT_REPAIR_OPENAI_KEY || secrets.ASASIFT_DRILL_OPENAI_KEY }}
