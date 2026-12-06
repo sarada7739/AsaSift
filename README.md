@@ -4,6 +4,8 @@
 
 **ワークフロー図**　[朝刊の配信](#朝刊の配信) ｜ [異常検知と通知](#朝刊の監視) ｜ [自動修正と承認](#自動修正の費用と停止方法)
 
+各図の枠は処理の担当を示します。実線は主な処理の流れ、点線は照会や呼び出し前の予約です。
+
 ## 利用ガイド
 
 [AsaSift 利用ガイドを開く](https://asasift.pages.dev/)
@@ -18,16 +20,32 @@
 
 ```mermaid
 flowchart TD
-    start(["7:00　朝刊Workerが起動"]) --> collect["対象媒体の一覧を取得し、新着・未配信の記事を抽出"]
-    collect -->|通常の記事| rank["Workers AIが見出しと概要で採点"]
-    rank --> read["上位候補をGPT-6.2 Solで要約<br/>本文未取得なら見出しと概要を使用"]
-    collect -->|見出し配信の公式RSS| headline["原題とリンクを使用"]
-    read --> select["重複する記事をまとめ、重要度順に掲載予定を確定"]
-    headline --> select
-    select -->|0件| empty(["投稿せず完了を記録"])
-    select -->|1件以上| send["Discordの朝刊チャンネルへ最大10記事を投稿"]
-    send --> trend["その日の技術トレンドを投稿"]
-    trend --> finish(["配信完了を記録"])
+    subgraph cf["Cloudflare"]
+        start(["7:00　朝刊Workerが起動"]) --> collect["新着・未配信の記事を抽出"]
+        collect -->|通常の記事| rank["Workers AIで候補を採点"]
+        collect -->|公式RSSの見出し配信| select["重複をまとめ、重要度順に掲載予定を確定"]
+        select -->|0件| empty(["投稿せず完了を記録"])
+        select -->|1件以上| send["最大10記事を整形して送信"]
+        trend["配信した記事からWorkers AIでトレンドを作成"]
+        finish(["受領IDと配信完了を記録"])
+    end
+    subgraph ai["OpenAI"]
+        summary["GPT-6.2 Solで日本語要約"]
+    end
+    subgraph dc["Discord"]
+        articles["朝刊チャンネルに記事を掲載"]
+        last["技術トレンドを掲載"]
+    end
+    rank -->|本文または見出し・概要| summary
+    summary -->|要約・重要度| select
+    send --> articles
+    articles -->|記事の受領後| trend
+    trend --> last
+    last -->|受領ID| finish
+
+    style cf stroke:#d97706,stroke-width:3px
+    style ai stroke:#0d9488,stroke-width:3px
+    style dc stroke:#5865f2,stroke-width:3px
 ```
 
 掲載予定と、分割した投稿ごとの本文ハッシュ・Discord受領IDが、8時の監視で使う照合記録になります。
@@ -91,16 +109,27 @@ curl "http://127.0.0.1:8787/cdn-cgi/local/scheduled?cron=0+22+*+*+*"
 
 ```mermaid
 flowchart TD
-    watch(["8:00　監視Workerが起動"]) --> check["7時の実行記録を確認し、受領IDでDiscordの投稿を読み戻す"]
-    check -->|判定できた| result{"朝刊は予定どおりに配信された？"}
-    check -->|配信中・一時的な通信障害| retry["8:10に再確認"]
-    retry --> result
-    result -->|正常・対象0件で正常終了| quiet(["結果を記録して終了"])
-    result -->|未起動・停止・欠落・内容不一致・確認不能| alert["非公開Discordに異常を通知"]
+    subgraph cf["Cloudflare"]
+        watch(["8:00　監視Workerが起動"]) --> check["実行記録・掲載予定・実投稿を照合"]
+        check -->|配信中・一時的な通信障害| retry["8:10に再照合"]
+        check -->|判定可能| result["判定結果と時刻を保存"]
+        retry --> result
+    end
+    subgraph gh["GitHub Actions"]
+        poll["両Workerの状態を定期照会"] --> judge["再試行後の停止と、8:15までに結果が出たかを確認"]
+    end
+    subgraph dc["Discord"]
+        articles["朝刊チャンネルの実投稿"]
+        alert["非公開チャンネルで異常を通知"]
+    end
+    articles -.->|受領IDで読み戻し| check
+    result -.->|状態・記録時刻| poll
+    result -->|未起動・配信漏れ・内容不一致など| alert
+    judge -->|実行停止・期限超過・照会不能など| alert
 
-    external(["GitHub Actionsによる外部監視"]) --> health["両Workerの実行状態と監視結果の記録時刻を照会"]
-    health -->|正常| silent(["通知せず終了"])
-    health -->|再試行後も失敗・8:15までに結果なし・照会不能| alert
+    style cf stroke:#d97706,stroke-width:3px
+    style gh stroke:#8250df,stroke-width:3px
+    style dc stroke:#5865f2,stroke-width:3px
 ```
 
 朝刊Workerをデプロイした後、`npx wrangler deploy --config wrangler.monitor.jsonc` で監視Workerを公開します。日本時間の毎朝8時に、監視専用のCronが7時の実行記録とDiscordが受領した各投稿を照合します。掲載予定には代表媒体・出典・記事名を、分割した各投稿には送信前のハッシュと受領IDを記録します。監視はWebhookの受領IDで朝刊の記事とトレンドを読み戻します。正常終了の0件を含め、問題がなければ通知はありません。
@@ -119,19 +148,47 @@ GitHub Actions の「朝刊の外部監視」は、Cloudflareの外から、毎�
 
 ```mermaid
 flowchart TD
-    incident(["外部監視が修正対象の症状を検知"]) --> gate{"自動修正がONで、重複を除いた対象がある？"}
-    gate -->|いいえ| stop(["自動修正を見送り"])
-    gate -->|はい| sol["予算を確認し、修正専用キーでSolを呼び出す"]
-    sol -->|修正案と回帰テストあり| test["隔離環境で修正前の失敗と修正後の成功を確認"]
-    test -->|再現と修正を確認| checks["全テスト・型チェック・Lint・ビルド"]
-    checks -->|合格| pr["試験済みの差分でドラフトPRを作成"]
-    sol -->|原因不明・予算不足| report["非公開Discordに結果と推定料金を通知"]
-    test -->|再現できない・修正後も失敗| report
-    checks -->|不合格| report
-    pr --> report
-    pr --> review{"運用者が差分を承認？"}
-    review -->|保留・却下| hold(["本番反映を見送り"])
-    review -->|承認| deploy(["手動でマージし、Workerを本番へデプロイ"])
+    subgraph gh["GitHub Actions / GitHub"]
+        gate{"自動修正ON・新たな異常あり？"}
+        gate -->|いいえ| stop(["見送り"])
+        gate -->|はい| agent["Actionsが予算を確認し、Solを呼び出す"]
+        test["隔離環境で回帰テストを実行<br/>修正前に失敗 → 修正後に成功"]
+        test -->|再現と修正を確認| checks["全テスト・型・Lint・ビルド"]
+        checks -->|合格| pr["ドラフトPRを作成"]
+        report["結果と推定API料金を集計"]
+        test -->|再現失敗・修正失敗| report
+        checks -->|不合格| report
+        pr --> report
+        agent -->|予算不足| report
+    end
+    subgraph ai["OpenAI"]
+        sol["GPT-6.2 Solがソースを選び、修正案と回帰テストを返す"]
+    end
+    subgraph cf["Cloudflare"]
+        reserve["Durable Objectで重複課金を防ぐ"]
+        live["承認済みのWorkerが本番稼働"]
+    end
+    subgraph dc["Discord"]
+        notify["非公開チャンネルに結果・料金・PRリンクを通知"]
+    end
+    subgraph human["運用者"]
+        review{"差分を承認？"}
+        review -->|承認| deploy["手動でマージ・デプロイ"]
+        review -->|保留・却下| hold(["本番反映を見送り"])
+    end
+    agent -.->|呼び出し前に予約| reserve
+    agent -->|修正専用キーで直接接続| sol
+    sol -->|修正案あり| test
+    sol -->|原因を特定できず| report
+    report --> notify
+    pr --> review
+    deploy --> live
+
+    style cf stroke:#d97706,stroke-width:3px
+    style gh stroke:#8250df,stroke-width:3px
+    style ai stroke:#0d9488,stroke-width:3px
+    style dc stroke:#5865f2,stroke-width:3px
+    style human stroke:#687380,stroke-width:3px
 ```
 
 GitHub Actionsの外部監視が異常を見つけると、修正用ジョブがGPT-6.2 Solに関係するファイルを選ばせ、選んだソースとテストを基に修正案を求めます。APIはStandard、推論強度medium、最大2回。根拠がない場合は見送ります。同じ日の同じ症状の組み合わせはActionsキャッシュで再実行を抑え、同じ症状で未解決の修正PRがあれば新規生成を見送ります。
