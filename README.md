@@ -2,6 +2,8 @@
 
 海外のIT・AIニュースを毎朝7時（日本時間）に収集し、ソフトウェアエンジニア向けの日本語ダイジェストをDiscordへ届けるCloudflare Workerです。同梱の本番設定では、記事の要約をOpenAIのGPT-6.2 Sol、候補の選別とトレンド考察をCloudflare Workers AIが担当します。Cloudflareアカウント、Discord Webhook、Sol用のOpenAI APIキーを用意します。
 
+**ワークフロー図**　[朝刊の配信](#朝刊の配信) ｜ [異常検知と通知](#朝刊の監視) ｜ [自動修正と承認](#自動修正の費用と停止方法)
+
 ## 利用ガイド
 
 [AsaSift 利用ガイドを開く](https://asasift.pages.dev/)
@@ -9,6 +11,26 @@
 利用ガイドでは架空の記事を使って朝刊の読み方を紹介しています。`main` にプッシュすると、GitHubと連携したCloudflare Pagesが `guide/` の内容を自動公開します。手元では [guide/index.html](guide/index.html) をブラウザで直接開くか、`npm run guide` を実行して `http://127.0.0.1:4173/` を開いてください。
 
 開発を再開するときは `npm run resume` で端末の引き継ぎメモ、検証記録、変更の有無を確認できます。`npm run worklog -- "変更した箇所と確認した結果"` はローカルの `WORKLOG.md` に追記します。`npm run verify` はテスト・型チェック・Lint・dry-runビルドと、Chromeでの画面検証を順に実行します。Chromeの場所が標準と異なる場合は `CHROME_PATH` を指定してください。
+
+## 朝刊の配信
+
+図の時刻はすべて日本時間です。7時に収集を始め、記事の選別と要約が済んだら朝刊を投稿します。
+
+```mermaid
+flowchart TD
+    start(["7:00　朝刊Workerが起動"]) --> collect["対象媒体の一覧を取得し、新着・未配信の記事を抽出"]
+    collect -->|通常の記事| rank["Workers AIが見出しと概要で採点"]
+    rank --> read["上位候補をGPT-6.2 Solで要約<br/>本文未取得なら見出しと概要を使用"]
+    collect -->|見出し配信の公式RSS| headline["原題とリンクを使用"]
+    read --> select["重複する記事をまとめ、重要度順に掲載予定を確定"]
+    headline --> select
+    select -->|0件| empty(["投稿せず完了を記録"])
+    select -->|1件以上| send["Discordの朝刊チャンネルへ最大10記事を投稿"]
+    send --> trend["その日の技術トレンドを投稿"]
+    trend --> finish(["配信完了を記録"])
+```
+
+掲載予定と、分割した投稿ごとの本文ハッシュ・Discord受領IDが、8時の監視で使う照合記録になります。
 
 ## 初期設定の取得範囲
 
@@ -67,6 +89,20 @@ curl "http://127.0.0.1:8787/cdn-cgi/local/scheduled?cron=0+22+*+*+*"
 
 ## 朝刊の監視
 
+```mermaid
+flowchart TD
+    watch(["8:00　監視Workerが起動"]) --> check["7時の実行記録を確認し、受領IDでDiscordの投稿を読み戻す"]
+    check -->|判定できた| result{"朝刊は予定どおりに配信された？"}
+    check -->|配信中・一時的な通信障害| retry["8:10に再確認"]
+    retry --> result
+    result -->|正常・対象0件で正常終了| quiet(["結果を記録して終了"])
+    result -->|未起動・停止・欠落・内容不一致・確認不能| alert["非公開Discordに異常を通知"]
+
+    external(["GitHub Actionsによる外部監視"]) --> health["両Workerの実行状態と監視結果の記録時刻を照会"]
+    health -->|正常| silent(["通知せず終了"])
+    health -->|再試行後も失敗・8:15までに結果なし・照会不能| alert
+```
+
 朝刊Workerをデプロイした後、`npx wrangler deploy --config wrangler.monitor.jsonc` で監視Workerを公開します。日本時間の毎朝8時に、監視専用のCronが7時の実行記録とDiscordが受領した各投稿を照合します。掲載予定には代表媒体・出典・記事名を、分割した各投稿には送信前のハッシュと受領IDを記録します。監視はWebhookの受領IDで朝刊の記事とトレンドを読み戻します。正常終了の0件を含め、問題がなければ通知はありません。
 
 通知先には本人用の非公開チャンネルを用意し、そのWebhookをGit管理外の `.dev.vars.production` に `ALERT_DISCORD_WEBHOOK_URL` として保存します。`node scripts/connect-monitor.mjs` は朝刊と通知先のチャンネルが異なることを読み取りで確認し、監視WorkerのSecretに登録します。チャンネルの閲覧権限はDiscord側で設定します。メールは使用しません。
@@ -80,6 +116,23 @@ GitHub Actions の「朝刊の外部監視」は、Cloudflareの外から、毎�
 監視WorkerのSecret `STATUS_READ_TOKEN` とGitHub Actions Secret `ASASIFT_STATUS_READ_TOKEN` には同じ専用の読み取りキーを登録します。GitHubの `ASASIFT_ALERT_WEBHOOK` は管理チャンネルのWebhook、リポジトリ変数 `ASASIFT_STATUS_URL` は監視WorkerのHTTPSの `/health`、`ASASIFT_WATCH_FROM` は監視を開始する朝刊の日付です。照会にはBearer認証が必要です。返す情報は当日・前日の実行状態と結果の記録時刻に限ります。
 
 ### 自動修正の費用と停止方法
+
+```mermaid
+flowchart TD
+    incident(["外部監視が修正対象の症状を検知"]) --> gate{"自動修正がONで、重複を除いた対象がある？"}
+    gate -->|いいえ| stop(["自動修正を見送り"])
+    gate -->|はい| sol["予算を確認し、修正専用キーでSolを呼び出す"]
+    sol -->|修正案と回帰テストあり| test["隔離環境で修正前の失敗と修正後の成功を確認"]
+    test -->|再現と修正を確認| checks["全テスト・型チェック・Lint・ビルド"]
+    checks -->|合格| pr["試験済みの差分でドラフトPRを作成"]
+    sol -->|原因不明・予算不足| report["非公開Discordに結果と推定料金を通知"]
+    test -->|再現できない・修正後も失敗| report
+    checks -->|不合格| report
+    pr --> report
+    pr --> review{"運用者が差分を承認？"}
+    review -->|保留・却下| hold(["本番反映を見送り"])
+    review -->|承認| deploy(["手動でマージし、Workerを本番へデプロイ"])
+```
 
 GitHub Actionsの外部監視が異常を見つけると、修正用ジョブがGPT-6.2 Solに関係するファイルを選ばせ、選んだソースとテストを基に修正案を求めます。APIはStandard、推論強度medium、最大2回。根拠がない場合は見送ります。同じ日の同じ症状の組み合わせはActionsキャッシュで再実行を抑え、同じ症状で未解決の修正PRがあれば新規生成を見送ります。
 
