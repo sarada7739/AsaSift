@@ -25,22 +25,24 @@ flowchart TD
         collect -->|通常の記事| rank["Workers AIで候補を採点"]
         collect -->|公式RSSの見出し配信| select["重複をまとめ、重要度順に掲載予定を確定"]
         select -->|0件| empty(["投稿せず完了を記録"])
-        select -->|1件以上| send["最大10記事を整形して送信"]
-        trend["配信した記事からWorkers AIでトレンドを作成"]
+        select -->|1件以上| send["最大10記事を整形"]
+        trend["掲載記事からWorkers AIでトレンドを作成"]
+        queue["完成した号を保存し、登録済みチャンネルごとに配信を予約"]
         finish(["受領IDと配信完了を記録"])
     end
     subgraph ai["OpenAI"]
         summary["GPT-6.2 Solで日本語要約"]
     end
     subgraph dc["Discord"]
-        articles["朝刊チャンネルに記事を掲載"]
+        articles["各購読チャンネルに記事を掲載"]
         last["技術トレンドを掲載"]
     end
     rank -->|本文または見出し・概要| summary
     summary -->|要約・重要度| select
-    send --> articles
-    articles -->|記事の受領後| trend
-    trend --> last
+    send --> trend
+    trend --> queue
+    queue --> articles
+    articles --> last
     last -->|受領ID| finish
 
     style cf stroke:#d97706,stroke-width:3px
@@ -56,13 +58,13 @@ flowchart TD
 
 #### 運営者が購読受付を有効にするとき
 
-1. 朝刊Workerに設定例の `SUBSCRIPTIONS` bindingと `v2` migrationを用意し、公開HTTPSルートと `COMMUNITY_AUDIENCE="public"` を設定します。公開用の朝刊では個人利用限定のDEVとdaily.devを除きます。
+1. 朝刊Workerに設定例の `SUBSCRIPTIONS` bindingと `v2` migrationを用意し、公開HTTPSルートと `COMMUNITY_AUDIENCE="public"` を設定します。公開用の朝刊では個人利用限定のDEVとdaily.devを除きます。 `SUBSCRIPTION_AUDIT_CHANNEL_ID` には、毎朝の配信確認に使う購読先のチャンネルIDを文字列で設定してください。
 2. 暗号学的乱数で生成した32バイトの鍵をBase64にし、Worker Secret `WEBHOOK_ENCRYPTION_KEY` に保存します。登録先のWebhookトークンはこの鍵でAES-GCM暗号化します。登録がある間は同じ鍵を維持してください。
 3. Discordのチャンネル選択を使うには、Developer PortalでAsaSiftアプリのOAuth2 Redirectsに `https://朝刊Workerのホスト名/subscribe/callback` を登録します。Application IDを `DISCORD_APPLICATION_ID`、OAuth2 Client Secretを `DISCORD_CLIENT_SECRET` としてWorkerに設定します。要求スコープは `webhook.incoming` のみです。Botの追加やコマンド登録は不要です。[Discord公式のWebhook認可フロー](https://docs.discord.com/developers/topics/oauth2#webhooks)
 4. 作成済みWebhookのURLで登録する方法も提供する場合は、`WEBHOOK_URL_REGISTRATION="true"` と設定します。受付はURLをDiscordへ読み取り照会し、チャンネルとWebhookの種類を確認します。URLはPOSTの本文で受け取ります。設定例の `REGISTRATION_LIMIT` は入力受付の頻度を制限します。
 5. 本番デプロイ後、`https://朝刊Workerのホスト名/subscribe` を共有します。同じチャンネルを再登録した場合は配信先を更新します。別チャンネルの登録は独立しています。
 
-朝刊Workerは既存の朝刊チャンネルに投稿した本文を一度保存し、購読先のWebhookに記事順で配信します。受領済み断片の続きから最大7日間再試行します。Discordが投稿を受理した直後に応答が失われると、その断片が重複する場合があります。無効になったWebhookの登録は取り除きます。8時の監視は既存の朝刊チャンネルの投稿を照合します。
+購読配信では完成した号を一度保存し、登録済みの全チャンネルにそれぞれのWebhookから記事・トレンドを順番に送ります。朝刊用の固定Secret `DISCORD_WEBHOOK_URL` は不要です。特定の宛先の失効や再試行はほかの宛先を止めません。受領済みの続きから最大7日間再試行します。Discordが受理した直後に応答を失った場合、その断片が重複することがあります。8時の監視は指定チャンネルで実際に受領した投稿IDを使って本文を照合します。
 
 ## 初期設定の取得範囲
 
@@ -217,10 +219,10 @@ GitHub Actionsの外部監視が異常を見つけると、修正用ジョブが
 
 ## 初回デプロイ
 
-1. CloudflareのWorkers Freeアカウントを用意し、配信対象のDiscordチャンネルでWebhookを作成します。
+1. CloudflareアカウントとDiscordの受信先を用意します。複数の購読先へ配信する場合は「運営者が購読受付を有効にするとき」の手順を使います。
 2. `npx wrangler login` で接続し、`npx wrangler whoami` で対象アカウントを確認します。
 3. 初回は `npx wrangler kv namespace create asasift-news-kv` を実行し、返されたIDを手元の `wrangler.jsonc` の `kv_namespaces[0].id` に設定します。再デプロイでは同じIDを使います。
-4. Git管理外の `.dev.vars.production` に `DISCORD_WEBHOOK_URL` と `OPENAI_API_KEY` を1行ずつ設定します。稼働中のWorkerへOpenAIキーを追加する場合は `npx wrangler secret put OPENAI_API_KEY --name asasift` を実行し、入力プロンプトに値を貼り付けます。
+4. Git管理外の `.dev.vars.production` に `OPENAI_API_KEY` を設定します。個人向けの単独配信では `DISCORD_WEBHOOK_URL` も設定します。稼働中のWorkerへOpenAIキーを追加する場合は `npx wrangler secret put OPENAI_API_KEY --name asasift` を実行し、入力プロンプトに値を貼り付けます。
 5. `npm run build` でBindingsを確認した後、運用を開始する時点で次を実行します。初回からSecretを含むバージョンを登録します。
 
 ```sh
@@ -229,7 +231,7 @@ npx wrangler deploy --secrets-file .dev.vars.production
 
 同梱のmigrationがSQLite-backed Durable Objectを作成します。`AI`、`BROWSER`、`NEWS_KV`、`COORDINATOR`、`SUBSCRIPTIONS` がBindingsです。初期設定では朝刊WorkerのHTTP経路は非公開です。購読受付を有効にすると`/subscribe` から選択したWebhook登録方式を受け付けます。Cronの変更がCloudflareに伝播するまで最大15分程度かかる場合があります。ダッシュボードのTriggersで `0 22 * * *`、Logsで次の実行結果を確認します。[Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)・[Cloudflare Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
 
-Webhookの更新には `npx wrangler secret put DISCORD_WEBHOOK_URL` を使えます。URLをコマンド引数・ソース・GitHubへ書かず、入力プロンプトに渡します。リポジトリをGitHubへ登録するときは、`.dev.vars*` が除外されていることを確認し、`package-lock.json` と検証ワークフローを含めます。CIに配信用のSecretは不要です。
+個人向け単独配信のWebhookの更新には `npx wrangler secret put DISCORD_WEBHOOK_URL` を使えます。URLをコマンド引数・ソース・GitHubへ書かず、入力プロンプトに渡します。リポジトリをGitHubへ登録するときは、`.dev.vars*` が除外されていることを確認し、`package-lock.json` と検証ワークフローを含めます。CIに配信用のSecretは不要です。
 
 ## 収集から配信まで
 
@@ -294,9 +296,9 @@ Workers AIの推論は実行前にNeuronsを予約します。この枠を使い
 ## 障害時と再実行
 
 - 一覧失敗はその媒体だけをスキップします。本文の403・429・購読壁・CAPTCHAには別経路で再試行せず、利用できる見出し・概要を明示して扱います。通常HTTPは12秒、Workers AIは約45秒、OpenAIは40秒、Discordは10秒が目安です。
-- `wait=true` のDiscord応答にメッセージIDがあって初めて断片を確定します。記事の全断片の受領後にDOで成功と日次件数を確定し、続いてKVへ反映します。KV反映途中に止まっても受領済み記事の送信に戻りません。直近の署名はDOでも照合します。[KVの整合性](https://developers.cloudflare.com/kv/concepts/how-kv-works/)
+- 購読配信は、号の予約後に掲載件数と記事履歴を確定します。各宛先では `wait=true` のDiscord応答のメッセージIDを確認して送信位置を進め、監視対象の受領IDも同じトランザクションに保存します。[KVの整合性](https://developers.cloudflare.com/kv/concepts/how-kv-works/)
 - 段階失敗時は保存済みの位置から1分、2分後に再試行し、3回連続失敗後は次のCronを待ちます。未完了の朝刊があれば先に処理してから次の収集へ進みます。Discord側が受理した直後に応答や受領記録を失った場合、Webhookとストレージをまたぐ原子的な確定ができず、該当断片が重複する可能性があります。
-- `npx wrangler tail` またはCloudflare Logsで `digest_finished`（取得媒体数・配信件数）、`listing_skipped`（一覧停止）、`workers_ai_invalid_output`、`workers_ai_evidence_mismatch`、`openai_suspended_for_day`、`step_failed` を確認します。Secret未登録は `discord_secret_missing` として起動時に記録します。
+- `npx wrangler tail` またはCloudflare Logsで `digest_finished`（取得媒体数・掲載件数）、`listing_skipped`（一覧停止）、`workers_ai_invalid_output`、`workers_ai_evidence_mismatch`、`openai_suspended_for_day`、`step_failed` を確認します。単独配信用のSecret未登録は `discord_secret_missing` として起動時に記録します。
 - 本番の要約はログの `stage=summary` で絞り、記事URLから作った識別子 `articleId` で初回（`attempt=1`）と再試行（`attempt=2`）を対応付けます。`openai_summary_usage` に各応答の入力・出力・キャッシュのトークン数を記録します。`openai_invalid_output` の `reason` は応答未完了、出力なし、応答構造の不一致、JSON解析失敗、項目検証の失敗を区別します。形式エラーまたは用語の不一致があった場合、同じ資料で1回だけ書き直します。推論は合計2回までで、検索ツールは使いません。
 - 根拠の抜粋は、記事ごとに見出し・概要・本文を短く区切り、AIが要約の事実を支える箇所を番号で1〜3個選びます。各番号をその記事の原文に戻し、従来と同じ長さ（各4〜180文字）と原文との連続一致を全件で検査します。番号を付けると入力上限を超える場合は、元の文章を渡して抜粋を直接照合します。
 - 技術用語は、もとの方式名・処理対象・数値と単位・達成の有無を見出しから考察まで一貫して書くよう指示します。ハッシュを扱う記事では、署名や改ざん防止に触れた文を選択済みの抜粋と照合し、裏付ける表現が見つからないときは `openai_term_mismatch`（`unsupported_signature` または `unsupported_tamper_prevention`）を記録します。初回に検出した場合は、その点を指定して再試行します。

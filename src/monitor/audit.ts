@@ -13,6 +13,7 @@ export interface ArticlePlan {
 }
 export interface Audit {
   time: number
+  subscriptionChannel?: string
   sites: number
   plan: ArticlePlan[]
   parts: { article: number; digest: string; id?: string }[]

@@ -26,6 +26,8 @@
     "OPENAI_MODEL": "",
     "ENABLE_DEEP_RESEARCH": "false",
     "COMMUNITY_AUDIENCE": "personal",
+    // 購読配信は上の値を public にし、8時の照合に使う登録済みチャンネルIDを指定する。
+    // "SUBSCRIPTION_AUDIT_CHANNEL_ID": "チャンネルID",
     "REDDIT_APPROVED": "false",
     "MAX_ARTICLES_PER_RUN": "20",
     "MAX_POSTED_ARTICLES": "10",

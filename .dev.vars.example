@@ -1,5 +1,6 @@
 # 本番の値は wrangler secret put で登録する。ローカルのデモはキー不要。
-DISCORD_WEBHOOK_URL=
+# 個人向けに単独配信するときだけ使う。購読配信では不要。
+# DISCORD_WEBHOOK_URL=
 # 他サーバーへの配信を有効にするDiscordアプリの設定。
 DISCORD_APPLICATION_ID=
 DISCORD_CLIENT_SECRET=

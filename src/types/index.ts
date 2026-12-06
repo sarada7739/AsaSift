@@ -75,6 +75,7 @@ export type Bindings = {
   WEBHOOK_URL_REGISTRATION?: string
   REGISTRATION_LIMIT?: RateLimit
   DISCORD_WEBHOOK_URL?: string
+  SUBSCRIPTION_AUDIT_CHANNEL_ID?: string
   OPENAI_API_KEY?: string
   COMMUNITY_AUDIENCE?: string
   DAILY_DEV_TOKEN?: string

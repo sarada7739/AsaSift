@@ -1,5 +1,5 @@
 import { dayMs, limitedText } from '../utils/core'
-import { executeWebhook, morningAvatarUrl } from './index'
+import { executeWebhook, morningAvatarUrl, readDiscord } from './index'
 import type { Bindings } from '../types'
 import type { SharedEdition } from '../pipeline'
 import { incoming, subscriptionsEnabled, sealHook, hookEndpoint } from './registration'
@@ -18,13 +18,35 @@ export class DiscordSubscriptions {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS webhook_subscription
       (channel TEXT PRIMARY KEY, hook TEXT NOT NULL UNIQUE, sealed TEXT NOT NULL, since INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS edition (issue INTEGER PRIMARY KEY, parts TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS subscription_receipt (issue INTEGER NOT NULL, part INTEGER NOT NULL, channel TEXT NOT NULL,
+        hook TEXT, message TEXT UNIQUE, PRIMARY KEY (issue, part));
       CREATE TABLE IF NOT EXISTS webhook_delivery (channel TEXT NOT NULL, issue INTEGER NOT NULL, part INTEGER NOT NULL DEFAULT 0,
         due INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (channel, issue));`)
   }
 
   async fetch(request: Request) {
-    if (request.method !== 'POST' || !subscriptionsEnabled(this.env)) return new Response(null, { status: 404 })
-    const path = new URL(request.url).pathname
+    if (!subscriptionsEnabled(this.env)) return new Response(null, { status: 404 })
+    const url = new URL(request.url), path = url.pathname
+    if (request.method === 'GET' && path === '/receipts') {
+      const issue = Number(url.searchParams.get('issue')), channel = url.searchParams.get('channel') ?? ''
+      const parts = this.sql.exec<{part:number;message:string | null}>(
+        'SELECT part, message FROM subscription_receipt WHERE issue = ? AND channel = ? ORDER BY part', issue, channel).toArray()
+      const pending = this.sql.exec('SELECT 1 FROM webhook_delivery WHERE issue = ? AND channel = ?', issue, channel).toArray().length > 0
+      return Response.json({ parts, pending })
+    }
+    if (request.method === 'GET' && /^\/messages\/\d{1,22}$/.test(path)) {
+      const id = path.split('/').at(-1)!
+      const row = this.sql.exec<{channel:string;hook:string;sealed:string | null}>(`SELECT r.channel, r.hook, s.sealed
+        FROM subscription_receipt r LEFT JOIN webhook_subscription s ON s.channel = r.channel AND s.hook = r.hook
+        WHERE r.message = ?`, id).toArray()[0]
+      if (!row) return new Response(null,{status:404})
+      if (!row.sealed) return new Response(null,{status:503})
+      try {
+        const endpoint = await hookEndpoint(this.env.WEBHOOK_ENCRYPTION_KEY!, row.channel, row.hook, row.sealed)
+        return Response.json({content: await readDiscord(endpoint,id)})
+      } catch { return new Response(null,{status:503}) }
+    }
+    if (request.method !== 'POST') return new Response(null, { status: 404 })
     if (path === '/register') {
       const parsed = incoming.safeParse(await request.json())
       if (!parsed.success) return new Response(null, { status: 400 })
@@ -38,19 +60,26 @@ export class DiscordSubscriptions {
       return new Response(null, { status: 204 })
     }
     if (path !== '/edition') return new Response(null, { status: 404 })
-    const { time, parts, primary } = await request.json() as SharedEdition
+    const { time, parts, primary, auditChannel } = await request.json() as SharedEdition
     if (!Number.isSafeInteger(time) || time < Date.now() - 7 * dayMs || !Array.isArray(parts) ||
+        (auditChannel !== undefined && (primary !== undefined || !/^\d{1,20}$/.test(auditChannel))) ||
         !parts.length || !parts.every(p => typeof p === 'string' && p.length > 0 && p.length <= 2000)) {
       return new Response(null, { status: 400 })
     }
     // 予約を永続化する前に起床を確保する。重複した完了通知でも同じ号は一度だけ登録する。
     await this.storage.setAlarm(Date.now() + 100)
-    this.storage.transactionSync(() => {
-      const inserted = this.sql.exec('INSERT OR IGNORE INTO edition VALUES (?, ?) RETURNING issue', time, JSON.stringify(parts)).toArray()
-      if (inserted.length) this.sql.exec(`INSERT INTO webhook_delivery (channel, issue)
+    const accepted = this.storage.transactionSync(() => {
+      const body = JSON.stringify(parts)
+      const inserted = this.sql.exec('INSERT OR IGNORE INTO edition VALUES (?, ?) RETURNING issue', time, body).toArray()
+      if (!inserted.length) return this.sql.exec<{parts:string}>('SELECT parts FROM edition WHERE issue = ?',time).one().parts === body
+      this.sql.exec(`INSERT INTO webhook_delivery (channel, issue)
         SELECT channel, ? FROM webhook_subscription WHERE channel != ? AND since <= ?`, time, primary ?? '', time)
+      if (auditChannel) {
+        for (let i = 0; i < parts.length; i++) this.sql.exec('INSERT INTO subscription_receipt (issue, part, channel) VALUES (?, ?, ?)', time, i, auditChannel)
+      }
+      return true
     })
-    return new Response(null, { status: 202 })
+    return new Response(null, { status: accepted ? 202 : 409 })
   }
 
   async alarm() {
@@ -58,6 +87,7 @@ export class DiscordSubscriptions {
     this.storage.transactionSync(() => {
       this.sql.exec('DELETE FROM webhook_delivery WHERE issue < ?', now - 7 * dayMs)
       this.sql.exec('DELETE FROM edition WHERE issue < ?', now - 7 * dayMs)
+      this.sql.exec('DELETE FROM subscription_receipt WHERE issue < ?', now - 7 * dayMs)
     })
     if (!this.sql.exec('SELECT 1 FROM webhook_delivery LIMIT 1').toArray().length) return
     const pause = await this.storage.get<number>('pauseUntil') ?? 0
@@ -106,12 +136,15 @@ export class DiscordSubscriptions {
       if (response.ok) {
         const ack = JSON.parse(await limitedText(response, 50000))
         if (typeof ack.id !== 'string' || !/^\d+$/.test(ack.id) || ack.channel_id !== channel) throw new Error('Discord受領確認なし')
-        if (part + 1 === item.total) this.sql.exec('DELETE FROM webhook_delivery WHERE channel = ? AND issue = ?', channel, issue)
-        else {
-          const wait = response.headers.get('X-RateLimit-Remaining') === '0' ? Number(response.headers.get('X-RateLimit-Reset-After')) || 1 : 0
-          this.sql.exec('UPDATE webhook_delivery SET part = ?, attempts = 0, due = ? WHERE channel = ? AND issue = ?',
-            part + 1, Date.now() + Math.max(100, Math.ceil(wait * 1000)), channel, issue)
-        }
+        this.storage.transactionSync(() => {
+          this.sql.exec('UPDATE subscription_receipt SET hook = ?, message = ? WHERE issue = ? AND channel = ? AND part = ?', item.hook, ack.id, issue, channel, part)
+          if (part + 1 === item.total) this.sql.exec('DELETE FROM webhook_delivery WHERE channel = ? AND issue = ?', channel, issue)
+          else {
+            const wait = response.headers.get('X-RateLimit-Remaining') === '0' ? Number(response.headers.get('X-RateLimit-Reset-After')) || 1 : 0
+            this.sql.exec('UPDATE webhook_delivery SET part = ?, attempts = 0, due = ? WHERE channel = ? AND issue = ?',
+              part + 1, Date.now() + Math.max(100, Math.ceil(wait * 1000)), channel, issue)
+          }
+        })
         return false
       }
       if (status === 429) {

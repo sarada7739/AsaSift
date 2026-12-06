@@ -22,14 +22,17 @@ export interface Services {
   research(story: Story): Promise<Story['research']>
   trend(stories: Story[]): Promise<string | undefined>
   send(message: string): Promise<string | { id: string; channel?: string }>
+  subscriptionChannel?: string
   distribute?(edition: SharedEdition): Promise<void>
   now(): number
 }
 type Ranked = { item: Candidate; score: number }
-export interface SharedEdition { time: number; parts: string[]; primary?: string }
+export interface SharedEdition { time: number; parts: string[]; primary?: string; auditChannel?: string }
 export interface Job {
   audit?: Audit
   shared?: SharedEdition
+  subscriptionChannel?: string
+  queued?: boolean
   time: number
   phase: 'list' | 'rank' | 'read' | 'prepare' | 'send' | 'mirror' | 'finish'
   siteIds: string[]
@@ -50,7 +53,7 @@ export async function newJob(s: Services, time: number): Promise<Job> {
   const cursors = await s.ledger.get<Record<string, number>>('cursors') ?? {}
   const morning = new Date(time + 9 * 3600000).toISOString().slice(11, 16) === '07:00'
   return { time, phase: 'list', siteIds: sites.map(i => i.id), ok: [],
-    ...(s.distribute && morning ? { shared: { time, parts: [] } } : {}),
+    ...(s.distribute && morning ? { shared: { time, parts: [], auditChannel: s.subscriptionChannel }, subscriptionChannel: s.subscriptionChannel } : {}),
     since: Object.fromEntries(sites.map(i => [i.id, cursors[i.id] ?? time - s.cfg.lookback * 3600000])),
     candidates: [], ranked: [], stories: [], done: [], chunks: [], part: 0, failures: 0 }
 }
@@ -63,6 +66,7 @@ function applySourcePolicy(job: Job, sites: Site[]) {
   const eligible = ({site,linkedUrl}: Candidate) => enabled.some(s => s.id === site) &&
     (!linkedUrl || enabled.some(s => allowed(linkedUrl,s.hosts)))
   const publishable = (story: Story) => story.sources.every(eligible)
+  if (job.subscriptionChannel && job.audit && job.stories.some(story => !publishable(story))) delete job.shared
   if (job.done.some(story => !publishable(story))) delete job.shared
   job.candidates = job.candidates.filter(eligible)
   job.ranked = job.ranked.filter(r => eligible(r.item))
@@ -78,7 +82,15 @@ function applySourcePolicy(job: Job, sites: Site[]) {
 // 各段階の出力・送信位置は同じストレージ書き込みで確定する。
 export async function step(s: Services, job: Job) {
   if (!s.distribute) delete job.shared
-  applySourcePolicy(job, s.sites)
+  if (!job.queued) applySourcePolicy(job, s.sites)
+  if (job.subscriptionChannel && !job.queued && !job.shared) {
+    if (!s.distribute) throw new Error('購読配信の設定を確認してください')
+    // 共有条件が変わった号は、許可が続いている記事だけで見出し・本文・トレンドを作り直す。
+    job.shared = { time: job.time, parts: [], auditChannel: job.subscriptionChannel }
+    job.stories.unshift(...job.done)
+    job.done = []; job.chunks = []; job.part = 0; delete job.audit
+    job.phase = 'prepare'
+  }
   const { cfg, ledger, budget, history } = s
   const extra: Record<string, unknown> = {}
   const siteFor = (id: string) => s.sites.find(site => site.id === id)
@@ -143,9 +155,9 @@ export async function step(s: Services, job: Job) {
       break
     }
     case 'prepare': {
-      const remaining = Math.max(0, cfg.maxPosts - (await budget.read()).posts)
+      const remaining = Math.max(0, cfg.maxPosts - (await budget.read()).posts - (job.subscriptionChannel ? job.done.length : 0))
       job.stories = job.stories.slice(0, remaining)
-      job.audit ??= { time: job.time, sites: job.ok.length, plan: job.stories.map(story => planArticle(story, s.sites)), parts: [] }
+      job.audit ??= { time: job.time, subscriptionChannel: job.subscriptionChannel, sites: job.ok.length, plan: job.stories.map(story => planArticle(story, s.sites)), parts: [] }
       const story = job.stories[0]
       job.part = 0
       if (story) {
@@ -166,23 +178,24 @@ export async function step(s: Services, job: Job) {
       break
     }
     case 'send': {
-      // Discordが明示的なメッセージIDを返した断片だけ進める。
       const content = job.chunks[job.part]
-      const ack = await s.send(content)
-      const messageId = typeof ack === 'string' ? ack : ack.id
-      if (job.shared) {
-        job.shared.parts.push(content)
-        if (typeof ack !== 'string' && ack.channel) job.shared.primary = ack.channel
+      // 購読配信は号を一度だけ保存し、Discordの受領は各配信先で記録する。
+      if (!job.subscriptionChannel) {
+        const ack = await s.send(content)
+        const messageId = typeof ack === 'string' ? ack : ack.id
+        if (job.shared && typeof ack !== 'string' && ack.channel) job.shared.primary = ack.channel
+        const part = job.audit?.parts.at(job.part - job.chunks.length)
+        if (part) part.id = messageId
+        log(cfg.logLevel, 'discord_acknowledged', { messageId, jobTime: job.time, kind: job.delivery ?? 'story', part: job.part + 1 }, 'info')
       }
-      const part = job.audit?.parts.at(job.part - job.chunks.length)
-      if (part) part.id = messageId
-      log(cfg.logLevel, 'discord_acknowledged', { messageId, jobTime: job.time, kind: job.delivery ?? 'story', part: job.part + 1 }, 'info')
+      job.shared?.parts.push(content)
       job.part++
       if (job.part === job.chunks.length) {
         job.chunks = []
         if (job.delivery === 'trend') { job.phase = 'finish'; break }
         const story = job.stories.shift()!
         job.done.push(story)
+        if (job.subscriptionChannel) { job.phase = 'prepare'; break }
         extra.recent = await history.recentWith(story.keys)
         const b = await budget.read()
         extra.budget = { ...b, posts: b.posts + 1 }
@@ -195,11 +208,24 @@ export async function step(s: Services, job: Job) {
       const receipt = job.receipt!
       const keys = receipt.keys.splice(0, 8)
       await history.mirror(keys, receipt.at)
-      if (!receipt.keys.length) { delete job.receipt; job.phase = 'prepare' }
+      if (!receipt.keys.length) { delete job.receipt; job.phase = job.queued ? 'finish' : 'prepare' }
       break
     }
     case 'finish': {
-      if (job.shared?.parts.length && s.distribute) await s.distribute(job.shared)
+      if (!job.queued && job.shared?.parts.length && s.distribute) {
+        await s.distribute(job.shared)
+        if (job.subscriptionChannel) {
+          // 予約の応答を失っても同じ号を再受付できる。予約成功後に日次枠と既配信履歴を確定する。
+          const keys = job.done.flatMap(story => story.keys)
+          extra.recent = await history.recentWith(keys)
+          const b = await budget.read()
+          extra.budget = { ...b, posts: b.posts + job.done.length }
+          job.receipt = { keys, at: s.now() }
+          job.queued = true
+          job.phase = 'mirror'
+          break
+        }
+      }
       const cursors = await ledger.get<Record<string, number>>('cursors') ?? {}
       for (const [id, start] of Object.entries(job.since)) cursors[id] ??= start
       for (const site of job.ok) cursors[site] = Math.max(cursors[site] ?? 0, job.time)

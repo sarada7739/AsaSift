@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
+import { unstable_readConfig } from 'wrangler'
 
 // 宛先を読み取り専用で照合し、URLは標準出力・コマンド引数・履歴に出さない。
 async function channel(secret) {
@@ -18,7 +19,9 @@ try {
   const config = parseEnv(await readFile(new URL('../.dev.vars.production',import.meta.url),'utf8'))
   const alert = config.ALERT_DISCORD_WEBHOOK_URL?.trim()
   if (!alert) throw new Error()
-  const [reader,operator] = await Promise.all([channel(config.DISCORD_WEBHOOK_URL),channel(alert)])
+  const auditChannel = unstable_readConfig({ config: 'wrangler.jsonc' }).vars?.SUBSCRIPTION_AUDIT_CHANNEL_ID
+  if (auditChannel && !/^\d{1,20}$/.test(auditChannel)) throw new Error()
+  const [reader,operator] = await Promise.all([auditChannel || channel(config.DISCORD_WEBHOOK_URL),channel(alert)])
   if (reader === operator) throw new Error()
   const cli = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js',import.meta.url))
   const write = spawnSync(process.execPath,[cli,'secret','put','ALERT_DISCORD_WEBHOOK_URL','--config','wrangler.monitor.jsonc'],{

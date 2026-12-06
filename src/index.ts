@@ -58,11 +58,25 @@ export class NewsCoordinator {
       const day = url.searchParams.get('day') ?? ''
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return new Response(null, { status: 400 })
       const [job, finished] = await Promise.all([this.ledger.get<Job>('job'), this.ledger.get<Audit>('morningAudit')])
-      return Response.json(snapshot(day, job, finished))
+      const result = snapshot(day, job, finished)
+      const audit = result.audit
+      if (audit?.subscriptionChannel && result.state === 'finished' && audit.parts.length) {
+        const receipts = await subscriptions(this.env).fetch('https://internal.invalid/receipts?issue=' + audit.time + '&channel=' + audit.subscriptionChannel)
+        if (!receipts.ok) return new Response(null,{status:503})
+        const { parts, pending } = await receipts.json<{parts:{part:number;message:string | null}[];pending:boolean}>()
+        for (const row of parts) if (row.message && audit.parts[row.part]) audit.parts[row.part].id = row.message
+        if (pending) result.state = 'running'
+      }
+      return Response.json(result)
     }
     if (request.method === 'GET' && /^\/audit\/messages\/\d{1,22}$/.test(url.pathname)) {
       try {
-        const content = await readDiscord(this.env.DISCORD_WEBHOOK_URL, url.pathname.split('/').at(-1)!)
+        const id = url.pathname.split('/').at(-1)!
+        if (subscriptionsEnabled(this.env)) {
+          const receipt = await subscriptions(this.env).fetch('https://internal.invalid/messages/' + id)
+          if (receipt.status !== 404) return receipt
+        }
+        const content = await readDiscord(this.env.DISCORD_WEBHOOK_URL, id)
         return Response.json({ content })
       } catch { return new Response(null, { status: 503 }) }
     }
@@ -103,7 +117,7 @@ export class NewsCoordinator {
       ...(env.LOCAL_DEMO !== 'true' && subscriptionsEnabled(env) ? { distribute: async (edition) => {
         const response = await subscriptions(env).fetch('https://internal.invalid/edition', { method: 'POST', body: JSON.stringify(edition) })
         if (!response.ok) throw new Error('購読先への朝刊配信を予約できません')
-      } } : {}),
+      }, subscriptionChannel: env.SUBSCRIPTION_AUDIT_CHANNEL_ID } : {}),
     }
     if (env.LOCAL_DEMO === 'true') s = localServices(s, job?.time ?? time)
     if (!job) { job = await newJob(s, time); await ledger.put({ job }) }
@@ -127,7 +141,11 @@ export class NewsCoordinator {
 }
 export default {
   async scheduled(controller: ScheduledController, env: Env) {
-    if (env.LOCAL_DEMO !== 'true' && !env.DISCORD_WEBHOOK_URL?.trim()) {
+    if (env.LOCAL_DEMO !== 'true' && env.SUBSCRIPTION_AUDIT_CHANNEL_ID) {
+      if (!/^\d{1,20}$/.test(env.SUBSCRIPTION_AUDIT_CHANNEL_ID) || !subscriptionsEnabled(env)) throw new Error('購読配信の設定を確認してください')
+      // 手動の日時指定で、購読者に別の号を誤送信しない。
+      if (new Date(controller.scheduledTime).toISOString().slice(11,16) !== '22:00') return
+    } else if (env.LOCAL_DEMO !== 'true' && !env.DISCORD_WEBHOOK_URL?.trim()) {
       log(config(env).logLevel, 'discord_secret_missing', {}, 'error')
       return
     }

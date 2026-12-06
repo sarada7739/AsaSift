@@ -6,6 +6,10 @@ import { morningAvatarUrl, postDiscordMessage } from '../src/discord'
 import { newJob, type SharedEdition } from '../src/pipeline'
 import type { Bindings } from '../src/types'
 import { fixture, item, now, run } from './support'
+import worker, { NewsCoordinator } from '../src'
+import type { Audit, Snapshot } from '../src/monitor/audit'
+import { inspect } from '../src/monitor/check'
+import { jstDay } from '../src/utils/core'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
@@ -33,7 +37,7 @@ function registry() {
     WEBHOOK_ENCRYPTION_KEY: 'A'.repeat(43) + '=', WEBHOOK_URL_REGISTRATION: 'true', SUBSCRIPTIONS: { idFromName: () => 'id', get: () => stub } } as unknown as Bindings
   let target = new DiscordSubscriptions(state, env)
   return {
-    env, db, request, restart: () => { target = new DiscordSubscriptions(state, env) }, alarm: () => target.alarm(),
+    env, db, state, request, restart: () => { target = new DiscordSubscriptions(state, env) }, alarm: () => target.alarm(),
     change: (guild: string, channel: string, id = channel) => request('register', { guild_id: guild, channel_id: channel, id, token: 'test-only-token-01234567' }),
     publish: (issue: SharedEdition) => request('edition', issue),
   }
@@ -64,6 +68,72 @@ it('Discordで選んだチャンネルだけを保存し、state不一致・キ�
   expect(JSON.stringify(row)).not.toContain(hook.token)
   expect(await hookEndpoint(r.env.WEBHOOK_ENCRYPTION_KEY!, '11', '21', row.sealed as string)).toMatch(/webhooks\/21\//)
   await expect(hookEndpoint(r.env.WEBHOOK_ENCRYPTION_KEY!, '12', '21', row.sealed as string)).rejects.toThrow()
+  r.db.close()
+})
+
+it('購読運用は固定Webhookなしで7時のCronを受理し、購読設定の不備を通知する', async () => {
+  const r = registry()
+  const start = vi.fn(async () => new Response(null,{status:202}))
+  const env = { ...r.env, SUBSCRIPTION_AUDIT_CHANNEL_ID:'11', COORDINATOR:{get:()=>({fetch:start}),idFromName:()=>1} } as unknown as Bindings
+  const clock = (time: number) => ({ scheduledTime: time }) as ScheduledController
+  await worker.scheduled(clock(now),env)
+  expect(start).toHaveBeenCalledOnce()
+  expect(start.mock.calls[0]).toEqual(['https://internal.invalid/start?time='+now,{method:'POST'}])
+  await worker.scheduled(clock(now + 3600000),env)
+  expect(start).toHaveBeenCalledOnce()
+  await expect(worker.scheduled(clock(now),{...env, WEBHOOK_ENCRYPTION_KEY:undefined})).rejects.toThrow('購読配信')
+  r.db.close()
+})
+
+it('失効した固定Webhookを呼ばず、号の再受付後も各購読先に一度だけ送り、8時の監視で実投稿を読み戻す', async () => {
+  vi.useFakeTimers({ toFake:['Date'] }); vi.setSystemTime(now - 1000)
+  const r = registry(), f = fixture()
+  r.env.SUBSCRIPTION_AUDIT_CHANNEL_ID = '11'
+  await r.change('1','11'); await r.change('2','22'); await r.change('3','33')
+  vi.setSystemTime(now)
+  const old = vi.fn(async ():Promise<string> => { throw new Error('旧Webhookは失効') })
+  f.s.send = old
+  f.s.subscriptionChannel = '11'
+  let first = true
+  f.s.distribute = async issue => {
+    expect(issue.primary).toBeUndefined()
+    expect((await r.publish(issue)).ok).toBe(true)
+    if (first) { first = false; throw new Error('予約応答が消失') }
+  }
+  await expect(run(f.s)).rejects.toThrow('予約応答が消失')
+  expect((await f.budget.read()).posts).toBe(0)
+  expect(f.values.size).toBe(0)
+  await run(f.s)
+  expect(old).not.toHaveBeenCalled()
+  expect((await f.budget.read()).posts).toBe(1)
+  const news = new NewsCoordinator(r.state,r.env)
+  const audit = await f.ledger.get<Audit>('morningAudit')
+  expect(audit?.parts.every(p=>!p.id)).toBe(true)
+  r.db.prepare('INSERT INTO state VALUES (?,?)').run('morningAudit',JSON.stringify(audit))
+  const view = async () => (await news.fetch(new Request('https://internal.invalid/audit?day='+jstDay(now)))).json<Snapshot>()
+  expect((await view()).state).toBe('running')
+  const messages = new Map<string,{id:string;channel_id:string;content:string}>()
+  vi.stubGlobal('fetch',vi.fn(async (raw:string,init:RequestInit) => {
+    const url = new URL(raw), pieces = url.pathname.split('/'), channel = pieces[4]
+    expect(url.origin).toBe('https://discord.com')
+    if(channel==='33') return new Response(null,{status:404})
+    if(pieces[6]==='messages') return Response.json(messages.get(pieces[7]))
+    if(init.method!=='POST') return Response.json({id:channel,channel_id:channel})
+    const id = String(messages.size + 101), content = JSON.parse(String(init.body)).content
+    messages.set(id,{id,channel_id:channel,content})
+    return Response.json(messages.get(id))
+  }))
+  await r.alarm(); r.restart(); vi.setSystemTime(now+1000); await r.alarm()
+  const final = await view()
+  expect(final.state).toBe('finished')
+  expect(messages.size).toBe(4)
+  expect([...messages.values()].map(m=>m.channel_id).sort()).toEqual(['11','11','22','22'])
+  expect(await inspect(final, async id=>{
+    const reply = await news.fetch(new Request('https://internal.invalid/audit/messages/'+id))
+    expect(reply.ok).toBe(true)
+    return (await reply.json<{content:string}>()).content
+  },true)).toEqual({issues:[]})
+  expect(r.db.prepare('SELECT count(*) AS n FROM subscription_receipt WHERE message IS NOT NULL').get()?.n).toBe(2)
   r.db.close()
 })
 
@@ -158,6 +228,27 @@ it('一時障害は同じ投稿から再試行し、別の購読先の配信を�
   r.restart()
   vi.setSystemTime(now + 2800); await r.alarm(); vi.setSystemTime(now + 3000); await r.alarm()
   expect(seen.filter(s => s.startsWith('11'))).toEqual(['11/記事1', '11/記事2', '11/記事2', '11/トレンド'])
+  r.db.close()
+})
+
+it('監視対象のWebhookが失効しても他の購読先には届き、失効した宛先には架空の受領IDを残さない', async () => {
+  vi.useFakeTimers({toFake:['Date']}); vi.setSystemTime(now-1)
+  const r=registry(), sent:string[]=[]
+  await r.change('1','11'); await r.change('2','22')
+  vi.setSystemTime(now)
+  const issue={time:now,parts:['記事','トレンド'],auditChannel:'11'}
+  expect((await r.publish(issue)).status).toBe(202)
+  expect((await r.publish({...issue,parts:['別の号']})).status).toBe(409)
+  vi.stubGlobal('fetch',async (raw:string,init:RequestInit)=>{
+    const channel=new URL(raw).pathname.split('/')[4]
+    if(channel==='11') return Response.json({code:10015},{status:404})
+    if(init.method!=='POST') return Response.json({id:channel,channel_id:channel})
+    sent.push(JSON.parse(String(init.body)).content)
+    return Response.json({id:String(sent.length),channel_id:channel})
+  })
+  await r.alarm(); vi.setSystemTime(now+1000); await r.alarm()
+  expect(sent).toEqual(issue.parts)
+  expect(r.db.prepare('SELECT message FROM subscription_receipt').all()).toEqual([{message:null},{message:null}])
   r.db.close()
 })
 
