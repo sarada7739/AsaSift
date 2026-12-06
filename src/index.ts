@@ -11,7 +11,7 @@ import { Delivered } from './storage/history'
 import { newJob, step, type Job, type Services } from './pipeline'
 import { localServices } from './pipeline/local'
 import type { Bindings, Ledger } from './types'
-import { log } from './utils/core'
+import { jstDay, log } from './utils/core'
 import { snapshot, type Audit } from './monitor/audit'
 
 type Env = Bindings & { LOCAL_DEMO?: string }
@@ -38,6 +38,17 @@ export class NewsCoordinator {
 
   async fetch(request: Request) {
     const url = new URL(request.url)
+    if (request.method === 'GET' && url.pathname === '/execution') {
+      const day = url.searchParams.get('day')
+      const [job, complete, fatal] = await Promise.all([
+        this.ledger.get<Job>('job'), this.ledger.get<number>('lastFinished'), this.ledger.get<number>('alarmFailed'),
+      ])
+      const active = !!job && jstDay(job.time) === day
+      // 前日のジョブが停止したままでも、当日の配信開始を妨げる。
+      const stopped = job ? job.failures >= 3 || fatal === job.time : !!fatal && jstDay(fatal) === day && (!complete || fatal > complete)
+      const state = stopped ? 'failed' : active ? 'running' : complete && jstDay(complete) === day ? 'done' : 'missing'
+      return Response.json({ state })
+    }
     if (request.method === 'GET' && url.pathname === '/audit') {
       const day = url.searchParams.get('day') ?? ''
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return new Response(null, { status: 400 })
@@ -59,8 +70,14 @@ export class NewsCoordinator {
     })
     return new Response(null, { status: 202 })
   }
-  alarm() {
-    if (!this.running) this.running = this.advance().finally(() => { this.running = undefined })
+  alarm(info?: AlarmInvocationInfo) {
+    if (!this.running) this.running = this.advance().catch(async error => {
+      if (info && info.retryCount >= 6) {
+        const job = await this.ledger.get<Job>('job')
+        await this.ledger.put({ alarmFailed: job?.time ?? await this.ledger.get<number>('latest') })
+      }
+      throw error
+    }).finally(() => { this.running = undefined })
     return this.running
   }
   private async advance() {

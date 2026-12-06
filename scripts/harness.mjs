@@ -44,7 +44,7 @@ async function fingerprint() {
       else if (item.isFile()) await add(path)
     }
   }
-  for (const dir of ['guide', 'scripts', 'src', 'tests']) await visit(dir)
+  for (const dir of ['guide', 'scripts', 'src', 'tests', '.github/workflows']) await visit(dir)
   for (const path of ['package.json','package-lock.json','tsconfig.json','eslint.config.js','vitest.config.ts','wrangler.jsonc','wrangler.local.jsonc','wrangler.monitor.jsonc']) await add(path)
   return hash.digest('hex')
 }

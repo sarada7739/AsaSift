@@ -73,6 +73,12 @@ curl "http://127.0.0.1:8787/cdn-cgi/local/scheduled?cron=0+22+*+*+*"
 
 配信中または通信障害なら8:10に再確認します。未起動、全媒体取得失敗、分割投稿の欠落、予定文との差、出典・媒体別内訳・短報形式の不一致などを検出します。識別子からアンダースコアが落ちた形や、原題と日本語見出しで比較可能な米ドル額の違いも確認候補にします。通知中に障害が起きた場合は報告を保存し、最長1時間の間隔で再送します。ログの `morning_check_ok` は正常、`morning_alert_pending` は通知保留、`morning_alert_delivered` はDiscordの受領確認です。
 
+### 外部からの障害検知
+
+GitHub Actions の「朝刊の外部監視」は、Cloudflareの外から、毎朝8:15（日本時間）を基準に結果の記録時刻を確認します。配信または監視が再試行を使い切った場合、期限超過、監視結果の照会不能も同じ非公開チャンネルに通知します。異常結果も記録済みなら結果ありと扱います。朝7〜8時台は約10分間隔、それ以外は毎時15分に再点検します。GitHubの混雑で通知時刻が遅れることがあります。同日中に受領済みの異常種別をActionsキャッシュに保存します。手動実行は通知を送らない本番接続確認です。
+
+監視WorkerのSecret `STATUS_READ_TOKEN` とGitHub Actions Secret `ASASIFT_STATUS_READ_TOKEN` には同じ専用の読み取りキーを登録します。GitHubの `ASASIFT_ALERT_WEBHOOK` は管理チャンネルのWebhook、リポジトリ変数 `ASASIFT_STATUS_URL` は監視WorkerのHTTPSの `/health`、`ASASIFT_WATCH_FROM` は監視を開始する朝刊の日付です。照会にはBearer認証が必要です。返す情報は当日・前日の実行状態と結果の記録時刻に限ります。
+
 ## 初回デプロイ
 
 1. CloudflareのWorkers Freeアカウントを用意し、配信対象のDiscordチャンネルでWebhookを作成します。

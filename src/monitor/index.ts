@@ -7,17 +7,24 @@ interface Env {
   COORDINATOR: DurableObjectNamespace
   WATCH: DurableObjectNamespace
   ALERT_DISCORD_WEBHOOK_URL?: string
+  STATUS_READ_TOKEN?: string
 }
 interface Run {
   time: number
   phase: 'check' | 'recheck' | 'notify' | 'done'
   alert?: string
   attempts: number
+  resultAt?: number
+  alarmFailed?: boolean
 }
 export class MorningWatch {
   constructor(private ctx: DurableObjectState, private env: Env) {}
 
   async fetch(request: Request) {
+    if (request.method === 'GET' && new URL(request.url).pathname === '/execution') {
+      const run = await this.ctx.storage.get<Run>('run')
+      return Response.json({ resultAt: run?.resultAt ?? null, failed: !!run?.alarmFailed, notifyFailed: run?.phase === 'notify' && run.attempts >= 3 })
+    }
     const time = Number(new URL(request.url).searchParams.get('time'))
     if (request.method !== 'POST' || !Number.isSafeInteger(time) || time <= 0) return new Response(null, { status: 400 })
     await this.ctx.storage.transaction(async tx => {
@@ -52,7 +59,17 @@ export class MorningWatch {
     }
   }
 
-  async alarm() {
+  async alarm(info?: AlarmInvocationInfo) {
+    try { await this.advance() } catch (error) {
+      if (info && info.retryCount >= 6) {
+        const run = await this.ctx.storage.get<Run>('run')
+        if (run && run.phase !== 'done') await this.ctx.storage.put('run', { ...run, alarmFailed: true })
+      }
+      throw error
+    }
+  }
+
+  private async advance() {
     const run = await this.ctx.storage.get<Run>('run')
     if (!run) return
     if (run.phase === 'done') {
@@ -68,6 +85,7 @@ export class MorningWatch {
         await this.save({ ...run, phase: 'recheck' }, Math.max(Date.now() + 1000, run.time + 600000))
         return
       }
+      run.resultAt = Date.now()
       if (!check.issues.length) {
         console.log(JSON.stringify({ event: 'morning_check_ok', day }))
         await this.save({ ...run, phase: 'done' }, Date.now() + 2 * dayMs)
@@ -99,5 +117,19 @@ export default {
     const response = await watch.fetch('https://internal.invalid/start?time=' + controller.scheduledTime, { method: 'POST' })
     if (!response.ok) throw new Error('朝刊の監視を開始できません')
   },
-  fetch() { return new Response(null, { status: 404 }) },
+  async fetch(request: Request, env: Env) {
+    const url = new URL(request.url)
+    if (request.method !== 'GET' || url.pathname !== '/health' || !env.STATUS_READ_TOKEN ||
+      request.headers.get('Authorization') !== 'Bearer ' + env.STATUS_READ_TOKEN) return new Response(null, {status:404})
+    const day = url.searchParams.get('day') ?? ''
+    if (![jstDay(Date.now()), jstDay(Date.now()-dayMs)].includes(day)) return new Response(null,{status:400})
+    const read = async (ns: DurableObjectNamespace, name: string) => {
+      const r = await ns.get(ns.idFromName(name)).fetch('https://internal.invalid/execution?day=' + day)
+      if (!r.ok) throw new Error('状態を照会できません')
+      return r.json()
+    }
+    const [news, monitor] = await Promise.allSettled([read(env.COORDINATOR,'daily-news'), read(env.WATCH,day)])
+    return Response.json({day, news: news.status === 'fulfilled' ? news.value : null,
+      monitor: monitor.status === 'fulfilled' ? monitor.value : null}, {headers:{'Cache-Control':'no-store'}})
+  },
 } satisfies ExportedHandler<Env>

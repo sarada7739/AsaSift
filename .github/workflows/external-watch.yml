@@ -1,0 +1,47 @@
+name: 朝刊の外部監視
+on:
+  schedule:
+    # 毎時15分。朝刊から監視完了までの2時間は追加で確認する（UTC）。
+    - cron: '15 * * * *'
+    - cron: '5,25,35,45,55 22,23 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: asasift-external-watch
+  cancel-in-progress: false
+jobs:
+  inspect:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - id: clock
+        run: echo "day=$(node scripts/external-watch.mjs day)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: github.event_name == 'schedule'
+        with:
+          path: .external-watch/
+          key: asasift-notices-v1-${{ steps.clock.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: asasift-notices-v1-${{ steps.clock.outputs.day }}-
+      - name: 状態を照合
+        id: inspect
+        env:
+          WATCH_DAY: ${{ steps.clock.outputs.day }}
+          WATCH_FROM: ${{ vars.ASASIFT_WATCH_FROM }}
+          WATCH_ENDPOINT: ${{ vars.ASASIFT_STATUS_URL }}
+          WATCH_TOKEN: ${{ secrets.ASASIFT_STATUS_READ_TOKEN }}
+          ALERT_WEBHOOK: ${{ github.event_name == 'schedule' && secrets.ASASIFT_ALERT_WEBHOOK || '' }}
+          MODE: ${{ github.event_name == 'workflow_dispatch' && 'probe' || 'check' }}
+        run: node scripts/external-watch.mjs "$MODE"
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.inspect.outputs.delivered == 'true'
+        with:
+          path: .external-watch/
+          key: asasift-notices-v1-${{ steps.clock.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}

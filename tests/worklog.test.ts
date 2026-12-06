@@ -9,6 +9,7 @@ let project: string
 beforeEach(async () => {
   project = await mkdtemp(join(tmpdir(), 'asasift-worklog-'))
   for (const dir of ['scripts', 'guide', 'src', 'tests']) await mkdir(join(project, dir))
+  await mkdir(join(project,'.github','workflows'), {recursive:true})
   await copyFile(new URL('../scripts/harness.mjs', import.meta.url), join(project, 'scripts/harness.mjs'))
   await writeFile(join(project, 'HANDOFF.md'), '# 引き継ぎ\n次は画面を確認する。\n')
 })

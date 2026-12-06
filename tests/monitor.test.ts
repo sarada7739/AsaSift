@@ -72,6 +72,8 @@ it('8:10の再確認、非公開Webhookへの異常通知、成功後の二重�
   expect(values.get('run')).toMatchObject({phase:'recheck'})
   await watch.alarm()
   expect(post).not.toHaveBeenCalled()
+  const snapshot = await watch.fetch(new Request('https://internal.invalid/execution'))
+  expect(await snapshot.json()).toMatchObject({resultAt:expect.any(Number),notifyFailed:false})
   await watch.alarm()
   expect(values.get('run')).toMatchObject({phase:'notify',attempts:1})
   await watch.alarm()
